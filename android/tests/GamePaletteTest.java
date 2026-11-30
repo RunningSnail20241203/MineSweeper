@@ -3,7 +3,7 @@ package com.local.minesweeper;
 final class GamePaletteTest {
     public static void main(String[] args) {
         GamePalette[] palettes = GamePalette.values();
-        int[] swatches = { 0xff31574a, 0xff73b5de, 0xffd3a86d, 0xffe59eae, 0xffb5c2cd };
+        int[] swatches = { 0xff315447, 0xff759bb6, 0xffb79670, 0xffc0909f, 0xff98a7b4 };
         String[] ids = { "PINE", "SKY", "SAND", "BLOSSOM", "SNOW" };
         String[] labels = { "松林", "晴空", "暖砂", "浅樱", "雪原" };
         if (palettes.length != swatches.length
@@ -17,10 +17,22 @@ final class GamePaletteTest {
                     || palette.swatch != swatches[index] || !palette.label.equals(labels[index])) {
                 throw new AssertionError("Palette order, appearance or stored ID changed: " + palette);
             }
-            if (palette == GamePalette.PINE) continue;
+            for (int fill : new int[] { palette.background, palette.surface, palette.panel, palette.revealed }) {
+                if (luminance(fill) > .8) throw new AssertionError(palette + " fill is too bright");
+            }
             requireContrast(palette, "body text", palette.text, palette.surface, 4.5);
+            if (contrast(palette.text, palette.surface) > 6.5) {
+                throw new AssertionError(palette + " body text contrast is too strong");
+            }
+            requireContrast(palette, "title", palette.text, palette.backdropStart, 4.5);
+            requireContrast(palette, "board subtitle", palette.muted, palette.backdropStart, 4.5);
             requireContrast(palette, "secondary text", palette.muted, palette.panel, 4.5);
             requireContrast(palette, "primary button", palette.onAccent, palette.accent, 4.5);
+            requireContrast(palette, "pressed primary button", palette.onAccent, palette.pressedAccent, 4.5);
+            requireContrast(palette, "pressed secondary button", palette.text, palette.pressedPanel, 4.5);
+            requireContrast(palette, "result stat label", palette.muted, palette.resultStat, 4.5);
+            requireContrast(palette, "win stat", palette.accent, palette.resultStat, 4.5);
+            requireContrast(palette, "loss stat", palette.danger, palette.resultStat, 4.5);
             requireContrast(palette, "selected swatch outline", palette.accent, palette.surface, 3);
             requireContrast(palette, "flag", palette.accent, palette.swatch, 3);
             requireContrast(palette, "wrong flag", palette.danger, palette.swatch, 3);
@@ -29,14 +41,18 @@ final class GamePaletteTest {
                 requireContrast(palette, "number " + digit, palette.numbers[digit], palette.revealed, 4.5);
             }
         }
-        System.out.println("All five palette IDs, swatches and light-theme contrast checks passed.");
+        System.out.println("All five palettes passed ID, swatch, brightness and contrast checks.");
     }
 
     private static void requireContrast(GamePalette palette, String role, int foreground, int background,
                                         double minimum) {
-        double a = luminance(foreground), b = luminance(background);
-        double ratio = (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+        double ratio = contrast(foreground, background);
         if (ratio < minimum) throw new AssertionError(palette + " " + role + " contrast: " + ratio);
+    }
+
+    private static double contrast(int foreground, int background) {
+        double a = luminance(foreground), b = luminance(background);
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
     }
 
     private static double luminance(int rgb) {

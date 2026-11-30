@@ -103,7 +103,7 @@ final class GameDialog {
         button.setStateListAnimator(null);
         button.setSoundEffectsEnabled(false);
         button.setOnClickListener(view -> {
-            audio.play(R.raw.sfx_button);
+            audio.play(GameAudio.Effect.BUTTON);
             action.run();
         });
         styleButton(button, primary);
@@ -117,7 +117,7 @@ final class GameDialog {
         button.setTextColor(primary ? palette.onAccent : palette.text);
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_pressed},
-                rounded(context, primary ? palette.pressedAccent : palette.swatch, primary ? 0 : palette.border, 14));
+                rounded(context, primary ? palette.pressedAccent : palette.pressedPanel, primary ? 0 : palette.border, 14));
         background.addState(new int[] {android.R.attr.state_focused},
                 rounded(context, primary ? palette.accent : palette.panel,
                         primary ? palette.highlight : palette.accent, 14));

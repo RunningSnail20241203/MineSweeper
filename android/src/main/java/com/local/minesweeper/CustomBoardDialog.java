@@ -181,7 +181,7 @@ final class CustomBoardDialog {
             scroller.forceFinished(true);
             updateOffset(offsetFor(target));
             if (value() == previous) return false;
-            audio.play(R.raw.sfx_button);
+            audio.play(GameAudio.Effect.BUTTON);
             sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
             return true;
         }

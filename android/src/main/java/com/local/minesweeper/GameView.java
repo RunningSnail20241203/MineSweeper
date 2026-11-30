@@ -117,6 +117,7 @@ final class GameView extends View {
         appName = activity.getString(activity.getApplicationInfo().labelRes);
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
+        audio.setPalette(palette);
         setFocusable(true);
         setClickable(true);
         setSoundEffectsEnabled(false);
@@ -385,8 +386,9 @@ final class GameView extends View {
                         boolean interactive, Runnable action) {
         boolean down = armedHit != null && armedHit.label.equals(label);
         int fill = primary ? theme.accent : theme.panel;
+        if (down) fill = primary ? theme.pressedAccent : theme.pressedPanel;
         float displacement = down ? 2 : 0;
-        round(canvas, l, t + displacement, r, b - displacement, 14, down ? mix(fill, theme.shadow, .13f) : fill);
+        round(canvas, l, t + displacement, r, b - displacement, 14, fill);
         if (!primary) outline(canvas, l, t + displacement, r, b - displacement, 14, theme.border, 1);
         text(canvas, label, (l + r) / 2, (t + b) / 2 + 6, 16, primary ? theme.onAccent : theme.text, true, true);
         if (interactive) hits.add(new Hit(new RectF(l, t, r, b), label, action));
@@ -793,11 +795,11 @@ final class GameView extends View {
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
                 performClick();
-                audio.play(R.raw.sfx_button);
+                audio.play(GameAudio.Effect.BUTTON);
                 widget.action.run();
             } else if (stationary && cell >= 0 && scene == Scene.BOARD && cellAt(x, y) == cell) {
                 performClick();
-                if (!move || !applyMove(cell, flag, null)) audio.play(R.raw.sfx_cell_tap);
+                if (!move || !applyMove(cell, flag, null)) audio.play(GameAudio.Effect.CELL_TAP);
             } else if (stationary && scene == Scene.SPLASH) transition(Scene.HOME);
             invalidate();
             return true;
@@ -851,9 +853,9 @@ final class GameView extends View {
     }
 
     private void choosePalette(int index) {
-        audio.play(R.raw.sfx_button);
         GamePalette choice = PALETTES[index];
         if (choice == palette) return;
+        audio.setPalette(choice);
         if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
             if (paletteWaves.isEmpty()) paletteBase = palette;
             paletteWaves.add(new PaletteWave(choice, swatchX(index), swatchY(), SystemClock.uptimeMillis()));
@@ -1094,7 +1096,7 @@ final class GameView extends View {
         long now = SystemClock.uptimeMillis();
         if (ready && field.state == Minefield.PLAYING) started = now;
         if (flag) {
-            audio.play(R.raw.sfx_flag);
+            audio.play(GameAudio.Effect.FLAG);
             if (flags.length != 0) {
                 for (int changedCell : changed) flags[changedCell] = now;
                 activeUntil = Math.max(activeUntil, now + 240);
@@ -1103,7 +1105,7 @@ final class GameView extends View {
             long end = reveals.length == 0 ? now : animateReveal(cell, now);
             if (field.state == Minefield.LOST) {
                 audio.stopReveal();
-                audio.play(R.raw.sfx_mine);
+                audio.play(GameAudio.Effect.MINE);
                 explosionAt = now;
                 end = Math.max(end, now + 560);
             } else {
