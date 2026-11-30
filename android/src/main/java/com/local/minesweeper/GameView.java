@@ -56,10 +56,12 @@ final class GameView extends View {
     private static final int[][] PRESETS = { {9, 9, 10}, {16, 16, 40}, {16, 30, 99} };
     private static final int SAVE_VERSION = 1;
     private static final long FLAG_HOLD_MILLIS = 320;
+    private static final int REVEAL_ANIMATION_MILLIS = 110;
     private static final int DETAIL_CELL_SIZE = 20;
     private static final int OVERVIEW_CELL_SIZE = 4;
 
     private final Activity activity;
+    private final GameAudio audio;
     private GameDialog gameDialog;
     private final String appName;
     private final SharedPreferences preferences;
@@ -108,14 +110,16 @@ final class GameView extends View {
     private boolean dragging, boardGesture, moveArmed;
     private float downX, downY, dragLeft, dragTop;
 
-    GameView(Activity activity) {
+    GameView(Activity activity, GameAudio audio) {
         super(activity);
         this.activity = activity;
+        this.audio = audio;
         appName = activity.getString(activity.getApplicationInfo().labelRes);
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
         setFocusable(true);
         setClickable(true);
+        setSoundEffectsEnabled(false);
         restore();
         if (field != null) {
             selection = field.preset;
@@ -464,7 +468,7 @@ final class GameView extends View {
                 float open = field.cells[cell] == Minefield.OPEN ?
                         (revealedAt == 0 ? 1 : ease(progress(now - revealedAt, 91))) : 0;
                 float flash = revealedAt == 0 || now < revealedAt ? 0 :
-                        (1 - progress(now - revealedAt, 110)) * progress(now - revealedAt, 25);
+                        (1 - progress(now - revealedAt, REVEAL_ANIMATION_MILLIS)) * progress(now - revealedAt, 25);
                 boolean hit = field.exploded == cell && field.state == Minefield.LOST;
                 boolean mine = hit || (mineAmount > 0 && field.numbers[cell] == Minefield.MINE);
                 int fill = mix(palette.swatch, palette.revealed, open);
@@ -789,10 +793,11 @@ final class GameView extends View {
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
                 performClick();
+                audio.play(R.raw.sfx_button);
                 widget.action.run();
             } else if (stationary && cell >= 0 && scene == Scene.BOARD && cellAt(x, y) == cell) {
                 performClick();
-                if (move) applyMove(cell, flag, null);
+                if (!move || !applyMove(cell, flag, null)) audio.play(R.raw.sfx_cell_tap);
             } else if (stationary && scene == Scene.SPLASH) transition(Scene.HOME);
             invalidate();
             return true;
@@ -846,6 +851,7 @@ final class GameView extends View {
     }
 
     private void choosePalette(int index) {
+        audio.play(R.raw.sfx_button);
         GamePalette choice = PALETTES[index];
         if (choice == palette) return;
         if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
@@ -965,7 +971,7 @@ final class GameView extends View {
         int rate = customMineRate != 0 ? customMineRate
                 : Minefield.rateForMines(customWidth, customHeight, customMines);
         dismissGameDialog();
-        gameDialog = CustomBoardDialog.show(activity, palette, customWidth, customHeight, rate, noGuess,
+        gameDialog = CustomBoardDialog.show(activity, audio, palette, customWidth, customHeight, rate, noGuess,
                 (columns, rows, percent) -> {
                     customWidth = columns;
                     customHeight = rows;
@@ -979,7 +985,7 @@ final class GameView extends View {
     private void newFromMenu() {
         if (field != null && !field.isOver() && (field.state == Minefield.PLAYING || field.flags > 0)) {
             dismissGameDialog();
-            gameDialog = new GameDialog(activity, palette, "开始新游戏");
+            gameDialog = new GameDialog(activity, audio, palette, "开始新游戏");
             gameDialog.addContent(GameDialog.text(activity, "开始新游戏会替换上局进度。", 15, palette.text, false), 12);
             gameDialog.show("开始", this::startSelectedBoard);
         } else startSelectedBoard();
@@ -1054,6 +1060,7 @@ final class GameView extends View {
 
     private void transition(Scene next) {
         if (scene == next) return;
+        if (next != Scene.RESULT) audio.stopReveal();
         boolean togglesResult = (scene == Scene.BOARD && next == Scene.RESULT) ||
                 (scene == Scene.RESULT && next == Scene.BOARD);
         if (scene == Scene.HOME) {
@@ -1075,31 +1082,36 @@ final class GameView extends View {
         invalidate();
     }
 
-    private void applyMove(int cell, boolean flag, byte[] verifiedLayout) {
-        if (scene != Scene.BOARD || field.isOver() || generation != null) return;
+    private boolean applyMove(int cell, boolean flag, byte[] verifiedLayout) {
+        if (scene != Scene.BOARD || field.isOver() || generation != null) return false;
         if (!flag && field.noGuess && field.state == Minefield.READY && verifiedLayout == null) {
             if (field.canReveal(cell)) generate(cell);
-            return;
+            return false;
         }
         changed.clear();
         boolean ready = field.state == Minefield.READY;
-        if (!(flag ? field.flag(cell, changed) : field.reveal(cell, random, verifiedLayout, changed))) return;
+        if (!(flag ? field.flag(cell, changed) : field.reveal(cell, random, verifiedLayout, changed))) return false;
         long now = SystemClock.uptimeMillis();
         if (ready && field.state == Minefield.PLAYING) started = now;
         if (flag) {
+            audio.play(R.raw.sfx_flag);
             if (flags.length != 0) {
                 for (int changedCell : changed) flags[changedCell] = now;
                 activeUntil = Math.max(activeUntil, now + 240);
             }
         } else {
             long end = reveals.length == 0 ? now : animateReveal(cell, now);
+            if (field.state == Minefield.LOST) {
+                audio.stopReveal();
+                audio.play(R.raw.sfx_mine);
+                explosionAt = now;
+                end = Math.max(end, now + 560);
+            } else {
+                audio.playReveal(changed.size(), Math.max(0, end - now - REVEAL_ANIMATION_MILLIS));
+            }
             activeUntil = Math.max(activeUntil, end);
             if (field.isOver()) {
                 pauseClock();
-                if (field.state == Minefield.LOST) {
-                    explosionAt = now;
-                    end = Math.max(end, now + 560);
-                }
                 resultAt = Math.max(end, now + 145);
                 activeUntil = Math.max(activeUntil, resultAt);
             }
@@ -1108,6 +1120,7 @@ final class GameView extends View {
         changed.clear();
         save();
         invalidate();
+        return true;
     }
 
     private long animateReveal(int cell, long now) {
@@ -1120,7 +1133,7 @@ final class GameView extends View {
         for (int index : changed) {
             reveals[index] = now + (long)(rate == 0 ? 0 : distance(cell, index) * rate);
             flags[index] = 0;
-            end = Math.max(end, reveals[index] + 110);
+            end = Math.max(end, reveals[index] + REVEAL_ANIMATION_MILLIS);
         }
         return end;
     }
@@ -1157,7 +1170,7 @@ final class GameView extends View {
     boolean back() {
         if (scene == Scene.HOME) {
             dismissGameDialog();
-            gameDialog = new GameDialog(activity, palette, "退出游戏");
+            gameDialog = new GameDialog(activity, audio, palette, "退出游戏");
             gameDialog.addContent(GameDialog.text(activity, "确定退出游戏吗？", 15, palette.text, false), 12);
             gameDialog.show("退出", activity::finish);
         } else if (scene == Scene.SPLASH) transition(Scene.HOME);

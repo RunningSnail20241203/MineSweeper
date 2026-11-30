@@ -26,22 +26,28 @@ jobs:
         run: chmod +x gradlew
         working-directory: android/app
 
-      # 👇 新增：自动生成 debug.keystore 并放到正确的位置
-      - name: Generate debug keystore
-        run: |
-          keytool -genkey -v -keystore debug.keystore -storepass android -alias androiddebugkey -keypass android -keyalg RSA -keysize 2048 -validity 10000 -dname "CN=Android Debug,O=Android,C=US"
-          mkdir -p android/build
-          mv debug.keystore android/build/debug.keystore
-
-      - name: Build debug APK
-        run: ./gradlew assembleDebug
+      - name: Build signed release APK
         working-directory: android/app
+        shell: bash
+        env:
+          MINESWEEPER_KEYSTORE_BASE64: ${{ secrets.MINESWEEPER_KEYSTORE_BASE64 }}
+          MINESWEEPER_KEYSTORE_PASSWORD: ${{ secrets.MINESWEEPER_KEYSTORE_PASSWORD }}
+          MINESWEEPER_KEY_ALIAS: ${{ secrets.MINESWEEPER_KEY_ALIAS }}
+          MINESWEEPER_KEY_PASSWORD: ${{ secrets.MINESWEEPER_KEY_PASSWORD }}
+        run: |
+          : "${MINESWEEPER_KEYSTORE_BASE64:?Missing signing secret}"
+          MINESWEEPER_KEYSTORE=$(mktemp --suffix=.p12 "$RUNNER_TEMP/minesweeper-XXXXXX")
+          export MINESWEEPER_KEYSTORE
+          trap 'rm -f -- "$MINESWEEPER_KEYSTORE"' EXIT
+          printf '%s' "$MINESWEEPER_KEYSTORE_BASE64" | base64 --decode > "$MINESWEEPER_KEYSTORE"
+          unset MINESWEEPER_KEYSTORE_BASE64
+          ./gradlew --no-daemon assembleRelease
 
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: app-debug
-          path: android/app/build/outputs/apk/debug/*.apk
+          name: app-release
+          path: android/app/build/outputs/apk/release/*.apk
 
       - name: Create Release and Upload APK
         uses: softprops/action-gh-release@v2
@@ -49,6 +55,6 @@ jobs:
           tag_name: ${{ github.ref_name }}
           name: "Release ${{ github.ref_name }}"
           body: "自动编译生成的 APK"
-          files: android/app/build/outputs/apk/debug/*.apk
+          files: android/app/build/outputs/apk/release/*.apk
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

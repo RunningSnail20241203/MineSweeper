@@ -32,18 +32,18 @@ final class CustomBoardDialog {
         void apply(int columns, int rows, int rate);
     }
 
-    static GameDialog show(Activity activity, GamePalette palette, int columns, int rows, int rate,
+    static GameDialog show(Activity activity, GameAudio audio, GamePalette palette, int columns, int rows, int rate,
                            boolean noGuess, OnApply onApply) {
-        GameDialog dialog = new GameDialog(activity, palette, "自定义棋盘");
+        GameDialog dialog = new GameDialog(activity, audio, palette, "自定义棋盘");
         LinearLayout columnsRow = new LinearLayout(activity);
         columnsRow.setOrientation(LinearLayout.HORIZONTAL);
         columnsRow.setBaselineAligned(false);
         dialog.addContent(columnsRow, 16);
-        Wheel widthPicker = addWheel(columnsRow, palette, "列数",
+        Wheel widthPicker = addWheel(columnsRow, audio, palette, "列数",
                 Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, columns, "");
-        Wheel heightPicker = addWheel(columnsRow, palette, "行数",
+        Wheel heightPicker = addWheel(columnsRow, audio, palette, "行数",
                 Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, rows, "");
-        Wheel ratePicker = addWheel(columnsRow, palette, "雷率", 1, 99, rate, "%");
+        Wheel ratePicker = addWheel(columnsRow, audio, palette, "雷率", 1, 99, rate, "%");
 
         TextView preview = text(activity, "", 15, palette.text, true);
         preview.setGravity(Gravity.CENTER);
@@ -77,8 +77,8 @@ final class CustomBoardDialog {
         return dialog;
     }
 
-    private static Wheel addWheel(LinearLayout row, GamePalette palette, String label, int min, int max, int value,
-                                  String suffix) {
+    private static Wheel addWheel(LinearLayout row, GameAudio audio, GamePalette palette, String label,
+                                  int min, int max, int value, String suffix) {
         Context context = row.getContext();
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -90,7 +90,7 @@ final class CustomBoardDialog {
         heading.setGravity(Gravity.CENTER);
         heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         column.addView(heading);
-        Wheel wheel = new Wheel(context, palette, label, min, max, value, suffix);
+        Wheel wheel = new Wheel(context, audio, palette, label, min, max, value, suffix);
         LinearLayout.LayoutParams wheelParams = new LinearLayout.LayoutParams(MATCH_PARENT, dp(context, 118));
         wheelParams.topMargin = dp(context, 6);
         column.addView(wheel, wheelParams);
@@ -98,6 +98,7 @@ final class CustomBoardDialog {
     }
 
     private static final class Wheel extends View {
+        private final GameAudio audio;
         private final GamePalette palette;
         private final int min, max, rowHeight, slop, minFling, maxFling;
         private final String suffix;
@@ -109,8 +110,10 @@ final class CustomBoardDialog {
         private boolean dragging;
         Runnable onChange;
 
-        Wheel(Context context, GamePalette palette, String label, int min, int max, int value, String suffix) {
+        Wheel(Context context, GameAudio audio, GamePalette palette, String label, int min, int max, int value,
+              String suffix) {
             super(context);
+            this.audio = audio;
             this.palette = palette;
             this.min = min;
             this.max = max;
@@ -126,6 +129,7 @@ final class CustomBoardDialog {
             setContentDescription(label);
             setFocusable(true);
             setClickable(true);
+            setSoundEffectsEnabled(false);
         }
 
         int value() { return min + Math.round(offset / rowHeight); }
@@ -177,6 +181,7 @@ final class CustomBoardDialog {
             scroller.forceFinished(true);
             updateOffset(offsetFor(target));
             if (value() == previous) return false;
+            audio.play(R.raw.sfx_button);
             sendAccessibilityEvent(AccessibilityEvent.TYPE_VIEW_SELECTED);
             return true;
         }

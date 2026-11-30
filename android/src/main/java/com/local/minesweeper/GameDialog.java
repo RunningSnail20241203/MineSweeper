@@ -23,12 +23,14 @@ final class GameDialog {
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private final Activity activity;
+    private final GameAudio audio;
     private final GamePalette palette;
     private final Dialog dialog;
     private final LinearLayout panel;
 
-    GameDialog(Activity activity, GamePalette palette, String title) {
+    GameDialog(Activity activity, GameAudio audio, GamePalette palette, String title) {
         this.activity = activity;
+        this.audio = audio;
         this.palette = palette;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -68,10 +70,8 @@ final class GameDialog {
         actions.setOrientation(LinearLayout.HORIZONTAL);
         actions.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
         addContent(actions, 12);
-        Button cancel = addButton(actions, "取消", false);
-        Button confirm = addButton(actions, primaryLabel, true);
-        cancel.setOnClickListener(view -> dialog.dismiss());
-        confirm.setOnClickListener(view -> {
+        addButton(actions, "取消", false, dialog::dismiss);
+        addButton(actions, primaryLabel, true, () -> {
             onConfirm.run();
             dialog.dismiss();
         });
@@ -91,7 +91,7 @@ final class GameDialog {
                 WRAP_CONTENT);
     }
 
-    private Button addButton(LinearLayout row, String label, boolean primary) {
+    private void addButton(LinearLayout row, String label, boolean primary, Runnable action) {
         Context context = row.getContext();
         Button button = new Button(context);
         button.setText(label);
@@ -101,11 +101,15 @@ final class GameDialog {
         button.setMinimumWidth(0);
         button.setPadding(0, 0, 0, 0);
         button.setStateListAnimator(null);
+        button.setSoundEffectsEnabled(false);
+        button.setOnClickListener(view -> {
+            audio.play(R.raw.sfx_button);
+            action.run();
+        });
         styleButton(button, primary);
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(context, 48), 1);
         if (row.getChildCount() > 0) params.leftMargin = dp(context, 10);
         row.addView(button, params);
-        return button;
     }
 
     private void styleButton(Button button, boolean primary) {
