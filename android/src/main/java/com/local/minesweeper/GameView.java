@@ -1,5 +1,6 @@
 package com.local.minesweeper;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -9,15 +10,23 @@ import android.graphics.LinearGradient;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.Build;
+import android.os.Bundle;
 import android.os.SystemClock;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.accessibility.AccessibilityEvent;
+import android.view.accessibility.AccessibilityManager;
+import android.view.accessibility.AccessibilityNodeInfo;
+import android.view.accessibility.AccessibilityNodeProvider;
+import android.widget.Button;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -30,17 +39,18 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import static com.local.minesweeper.GamePalette.mix;
+
 final class GameView extends View {
     private enum Scene { SPLASH, HOME, BOARD, RESULT }
 
     private static final float WIDTH = 400;
-    static final int INK = 0xff102720, DARK = 0xff17362d, PANEL = 0xff204238;
-    static final int TILE = 0xff31574a, EDGE = 0xff467163, CREAM = 0xfff3f3df;
-    static final int QUIET = 0xff9fbab0, GOLD = 0xffefd184;
-    private static final int MINT = 0xffaee3c1;
-    private static final int BLUE = 0xff86d7f5, RED = 0xffff977d, OPEN = 0xffdfead2;
-    private static final int[] NUMBERS = { OPEN, 0xff3176a6, 0xff307657, 0xffb65745,
-            0xff7754a9, 0xff976530, 0xff266e70, 0xff483c39, 0xff4f665a };
+    private static final GamePalette[] PALETTES = GamePalette.values();
+    private static final String PALETTE_KEY = "palette";
+    private static final int PALETTE_WAVE_MILLIS = 420;
+    private static final int SWATCH_PRESS_MILLIS = 85, SWATCH_RELEASE_MILLIS = 120;
+    private static final float SWATCH_ROW_LEFT = 40, SWATCH_WIDTH = 64;
+    private static final float SWATCH_TOP = 24, SWATCH_BOTTOM = 42;
     private static final String[] NUMBER_TEXT = { "", "1", "2", "3", "4", "5", "6", "7", "8" };
     private static final String[] LEVELS = { "初级", "中级", "高级", "自定义" };
     private static final int[][] PRESETS = { {9, 9, 10}, {16, 16, 40}, {16, 30, 99} };
@@ -82,7 +92,16 @@ final class GameView extends View {
     private float density = 1, viewportLeft, height = 720, unit = 1, zoom = 1, left, top, pinchX, pinchY;
     private long fitAt;
     private float fitFromZoom, fitFromX, fitFromY;
-    private LinearGradient backdrop;
+    private GamePalette palette, paletteBase;
+    private final LinearGradient[] backdrops = new LinearGradient[PALETTES.length];
+    private final ArrayList<PaletteWave> paletteWaves = new ArrayList<>();
+    private final PaletteAccessibility paletteAccessibility = new PaletteAccessibility();
+    private final long[] swatchReleasedAt = new long[PALETTES.length];
+    private final float[] swatchReleaseScale = new float[PALETTES.length];
+    private int pressedSwatch = -1;
+    private long swatchPressedAt;
+    private float swatchPressScale;
+    private boolean swatchCanceled;
     private Hit armedHit;
     private int pressed = -1, rebounding = -1;
     private long pressedAt, releasedAt;
@@ -94,6 +113,7 @@ final class GameView extends View {
         this.activity = activity;
         appName = activity.getString(activity.getApplicationInfo().labelRes);
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
+        palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
         setFocusable(true);
         setClickable(true);
         restore();
@@ -142,7 +162,10 @@ final class GameView extends View {
         viewportLeft = (w - WIDTH * density) / 2;
         height = h / density;
         gameArea.set(20, 149, WIDTH - 20, Math.max(210, height - 114));
-        backdrop = new LinearGradient(0, 0, WIDTH, height, 0xff203f34, INK, Shader.TileMode.CLAMP);
+        for (GamePalette theme : PALETTES) {
+            backdrops[theme.ordinal()] = new LinearGradient(0, 0, WIDTH, height,
+                    theme.backdropStart, theme.background, Shader.TileMode.CLAMP);
+        }
         fitImmediately();
     }
 
@@ -155,18 +178,19 @@ final class GameView extends View {
             transition(Scene.RESULT);
         }
         if (fitAt > 0) advanceFit(now);
+        while (!paletteWaves.isEmpty() && now - paletteWaves.get(0).startedAt >= PALETTE_WAVE_MILLIS) {
+            paletteBase = paletteWaves.remove(0).theme;
+        }
         hits.clear();
-        canvas.drawColor(INK);
         canvas.save();
         canvas.translate(viewportLeft, 0);
         canvas.scale(density, density);
-        paint.setColor(Color.WHITE);
-        paint.setShader(backdrop);
-        canvas.drawRect(0, 0, WIDTH, height, paint);
-        paint.setShader(null);
         float phase = progress(now - sceneAt, 285);
         mixingInput = (previous != null || boardFadeIn) && phase < 1;
-        if (mixingInput) {
+        if (!paletteWaves.isEmpty()) {
+            drawPaletteWaves(canvas, now);
+        } else if (mixingInput) {
+            drawBackdrop(canvas, palette);
             float easing = ease(phase);
             int layer = canvas.saveLayerAlpha(0, 0, WIDTH, height, (int)(255 * (1 - easing)));
             canvas.translate(0, -12 * easing);
@@ -177,25 +201,52 @@ final class GameView extends View {
             drawScene(canvas, scene, now, true);
             canvas.restoreToCount(layer);
         } else {
-            if (!mixingInput) {
-                previous = null;
-                boardFadeIn = false;
-            }
+            previous = null;
+            boardFadeIn = false;
+            drawBackdrop(canvas, palette);
             drawScene(canvas, scene, now, true);
         }
         canvas.restore();
         if (!running) return;
-        if (scene == Scene.SPLASH || mixingInput || now < activeUntil || fitAt > 0 ||
+        if (scene == Scene.SPLASH || mixingInput || !paletteWaves.isEmpty() || now < activeUntil || fitAt > 0 ||
                 (scene == Scene.RESULT && now - sceneAt < 1040))
             postInvalidateOnAnimation();
         else if (scene == Scene.BOARD && started != 0)
             postDelayed(clockTick, 1000 - elapsed(now) % 1000);
     }
 
+    private void drawBackdrop(Canvas canvas, GamePalette theme) {
+        canvas.drawColor(theme.background);
+        paint.setColor(Color.WHITE);
+        paint.setShader(backdrops[theme.ordinal()]);
+        canvas.drawRect(0, 0, WIDTH, height, paint);
+        paint.setShader(null);
+    }
+
+    private void drawPaletteWaves(Canvas canvas, long now) {
+        drawBackdrop(canvas, paletteBase);
+        drawHome(canvas, paletteBase, now, true);
+        float margin = viewportLeft / density;
+        for (PaletteWave wave : paletteWaves) {
+            float phase = progress(now - wave.startedAt, PALETTE_WAVE_MILLIS);
+            if (phase == 0) continue;
+            float maxX = margin + Math.max(wave.x, WIDTH - wave.x);
+            float maxY = Math.max(wave.y, height - wave.y);
+            float radius = (float)Math.hypot(maxX, maxY) * phase * (2 - phase);
+            canvas.save();
+            path.reset();
+            path.addCircle(wave.x, wave.y, radius, Path.Direction.CW);
+            canvas.clipPath(path);
+            drawBackdrop(canvas, wave.theme);
+            drawHome(canvas, wave.theme, now, false);
+            canvas.restore();
+        }
+    }
+
     private void drawScene(Canvas canvas, Scene page, long now, boolean interactive) {
         switch (page) {
             case SPLASH: drawSplash(canvas, now); break;
-            case HOME: drawHome(canvas, interactive); break;
+            case HOME: drawHome(canvas, palette, now, interactive); break;
             case BOARD: drawBoardScene(canvas, now, interactive); break;
             case RESULT:
                 drawBoardScene(canvas, now, false);
@@ -207,100 +258,138 @@ final class GameView extends View {
     private void drawSplash(Canvas canvas, long now) {
         float mid = height * .43f;
         float amount = scene == Scene.SPLASH ? ease(progress(now - sceneAt, 530)) : 1;
-        halo(canvas, WIDTH / 2, mid, 138, color(MINT, .16f * amount));
-        badge(canvas, WIDTH / 2, mid - 12 * (1 - amount), 43 + 12 * amount, MINT, false);
-        text(canvas, appName, WIDTH / 2, mid + 108, 48, color(CREAM, amount), true, true);
+        halo(canvas, WIDTH / 2, mid, 138, color(palette.decor, .16f * amount));
+        badge(canvas, WIDTH / 2, mid - 12 * (1 - amount), 43 + 12 * amount, palette.decor, false);
+        text(canvas, appName, WIDTH / 2, mid + 108, 48, color(palette.text, amount), true, true);
     }
 
-    private void drawHome(Canvas canvas, boolean interactive) {
-        float top = Math.max(24, Math.min(72, (height - 500) * .32f));
-        halo(canvas, 305, top + 68, 154, color(MINT, .13f));
-        drawPattern(canvas, 217, top + 8);
-        text(canvas, appName, 28, top + 72, 44, CREAM, true, false);
+    private float homeCardTop() { return 105 + clamp((height - 500) * .32f, 24, 72); }
 
-        float card = top + 117;
-        round(canvas, 22, card, 378, card + 244, 24, DARK);
-        outline(canvas, 22, card, 378, card + 244, 24, EDGE, 1);
-        text(canvas, "模式", 41, card + 35, 15, QUIET, true, false);
-        button(canvas, 40, card + 48, 194, card + 92, "经典", !noGuess, interactive, () -> chooseMode(false));
-        button(canvas, 206, card + 48, 360, card + 92, "无猜", noGuess, interactive, () -> chooseMode(true));
-        text(canvas, "难度", 41, card + 126, 15, QUIET, true, false);
+    private void drawHome(Canvas canvas, GamePalette theme, long now, boolean interactive) {
+        float card = homeCardTop(), top = card - 105;
+        halo(canvas, 305, top + 68, 154, color(theme.decor, .13f));
+        drawPattern(canvas, theme, 217, top + 8);
+        text(canvas, appName, 28, top + 72, 44, theme.text, true, false);
+
+        round(canvas, 22, card, 378, card + 284, 24, theme.surface);
+        outline(canvas, 22, card, 378, card + 284, 24, theme.border, 1);
+        text(canvas, "模式", 41, card + 29, 15, theme.muted, true, false);
+        button(canvas, theme, 40, card + 40, 194, card + 82, "经典", !noGuess, interactive, () -> chooseMode(false));
+        button(canvas, theme, 206, card + 40, 360, card + 82, "无猜", noGuess, interactive, () -> chooseMode(true));
+        text(canvas, "难度", 41, card + 106, 15, theme.muted, true, false);
         for (int i = 0; i < LEVELS.length; i++) {
             final int index = i;
             float x = 40 + i * 81;
-            button(canvas, x, card + 138, x + 76, card + 182, LEVELS[i], selection == i, interactive,
+            button(canvas, theme, x, card + 116, x + 76, card + 158, LEVELS[i], selection == i, interactive,
                     () -> selectLevel(index));
         }
+        text(canvas, "配色", 41, card + 181, 15, theme.muted, true, false);
+        for (int i = 0; i < PALETTES.length; i++) drawSwatch(canvas, theme, now, i);
         int[] config = configuration();
         text(canvas, config[0] + " × " + config[1] + "   ·   " + config[2] + " 雷",
-                WIDTH / 2, card + 219, 17, CREAM, false, true);
-        button(canvas, 22, card + 263, 378, card + 321, "开始新游戏", true, interactive, this::newFromMenu);
+                WIDTH / 2, card + 270, 17, theme.text, false, true);
+        button(canvas, theme, 22, card + 296, 378, card + 348, "开始新游戏", true, interactive, this::newFromMenu);
         if (field != null) {
-            button(canvas, 22, card + 333, 378, card + 383,
+            button(canvas, theme, 22, card + 358, 378, card + 407,
                     field.isOver() ? "查看上局" : "继续上局",
                     false, interactive, this::showBoard);
         }
     }
 
-    private void drawPattern(Canvas canvas, float x, float y) {
+    private void drawSwatch(Canvas canvas, GamePalette theme, long now, int index) {
+        GamePalette choice = PALETTES[index];
+        float x = swatchX(index), y = swatchY(), half = 19 * swatchScale(index, now);
+        boolean selected = choice == palette;
+        round(canvas, x - half, y - half, x + half, y + half, 8, choice.swatch);
+        if (selected || index == paletteAccessibility.focused) {
+            float edge = half + 4;
+            outline(canvas, x - edge, y - edge, x + edge, y + edge, 11,
+                    selected ? theme.accent : theme.text, selected ? 2 : 1);
+        }
+        text(canvas, choice.label, x, y + 35, 14, selected ? theme.text : theme.muted, selected, true);
+    }
+
+    private static float swatchX(int index) { return SWATCH_ROW_LEFT + SWATCH_WIDTH * (index + .5f); }
+
+    private float swatchY() { return homeCardTop() + 210; }
+
+    private int swatchAt(float x, float y) {
+        float row = swatchY();
+        float column = (x - SWATCH_ROW_LEFT) / SWATCH_WIDTH;
+        if (column < 0 || column >= PALETTES.length || y < row - SWATCH_TOP || y >= row + SWATCH_BOTTOM) return -1;
+        return (int)column;
+    }
+
+    private float swatchScale(int index, long now) {
+        if (index == pressedSwatch) {
+            float phase = ease(progress(now - swatchPressedAt, SWATCH_PRESS_MILLIS));
+            return swatchPressScale + (.9f - swatchPressScale) * phase;
+        }
+        if (swatchReleasedAt[index] == 0) return 1;
+        float phase = ease(progress(now - swatchReleasedAt[index], SWATCH_RELEASE_MILLIS));
+        return 1 - (1 - swatchReleaseScale[index]) * (1 - phase);
+    }
+
+    private void drawPattern(Canvas canvas, GamePalette theme, float x, float y) {
         for (int row = 0; row < 3; row++) {
             for (int col = 0; col < 4; col++) {
                 float l = x + col * 38, t = y + row * 38;
-                round(canvas, l, t, l + 33, t + 33, 8, color((row + col) % 3 == 1 ? MINT : EDGE, .22f));
+                round(canvas, l, t, l + 33, t + 33, 8, color((row + col) % 3 == 1 ? theme.decor : theme.border, .22f));
             }
         }
-        flag(canvas, x + 93, y + 53, 41, GOLD);
+        flag(canvas, x + 93, y + 53, 41, theme.accent);
     }
 
     private void drawBoardScene(Canvas canvas, long now, boolean interactive) {
         if (field == null) return;
-        text(canvas, appName, 24, 52, 34, CREAM, true, false);
-        text(canvas, (field.noGuess ? "无猜" : "经典") + " · " + LEVELS[field.preset], 25, 74, 14, QUIET, false, false);
-        button(canvas, 303, 24, 378, 64, "菜单", false, interactive, this::showHome);
+        text(canvas, appName, 24, 52, 34, palette.text, true, false);
+        text(canvas, (field.noGuess ? "无猜" : "经典") + " · " + LEVELS[field.preset], 25, 74, 14,
+                palette.muted, false, false);
+        button(canvas, palette, 303, 24, 378, 64, "菜单", false, interactive, this::showHome);
         metric(canvas, 20, 91, 193, 136, "用时", timeText(elapsed(now)));
         metric(canvas, 207, 91, 380, 136, "剩余雷数", Integer.toString(field.mines - field.flags));
         drawGrid(canvas, now);
         if (field.isOver()) {
             if (resultAt == 0) {
-                button(canvas, 20, height - 94, 380, height - 43, "查看结算", true, interactive,
+                button(canvas, palette, 20, height - 94, 380, height - 43, "查看结算", true, interactive,
                         () -> transition(Scene.RESULT));
             }
         } else {
-            button(canvas, 20, height - 95, 146, height - 43, "翻格", !flagTool, interactive,
+            button(canvas, palette, 20, height - 95, 146, height - 43, "翻格", !flagTool, interactive,
                     () -> chooseTool(false));
-            button(canvas, 155, height - 95, 281, height - 43, "插旗", flagTool, interactive,
+            button(canvas, palette, 155, height - 95, 281, height - 43, "插旗", flagTool, interactive,
                     () -> chooseTool(true));
-            button(canvas, 291, height - 95, 380, height - 43, "全盘", false, interactive, this::startFit);
+            button(canvas, palette, 291, height - 95, 380, height - 43, "全盘", false, interactive, this::startFit);
             text(canvas, flagTool ? "点按插旗 · 点数字批量标雷" : "点按翻格 · 长按插旗 · 双指缩放",
-                    WIDTH / 2, height - 20, 13, QUIET, false, true);
+                    WIDTH / 2, height - 20, 13, palette.muted, false, true);
         }
         if (generation != null || generationNote != null) {
             float by = gameArea.bottom - 47;
-            round(canvas, 49, by, 351, by + 34, 14, 0xf2213e35);
+            round(canvas, 49, by, 351, by + 34, 14, palette.notice);
             text(canvas, generation != null ? "正在生成无猜棋盘…" : generationNote,
-                    WIDTH / 2, by + 23, 14, CREAM, false, true);
+                    WIDTH / 2, by + 23, 14, palette.text, false, true);
         }
     }
 
     private void metric(Canvas canvas, float l, float t, float r, float b, String label, String value) {
-        round(canvas, l, t, r, b, 13, PANEL);
-        text(canvas, label, l + 12, t + 28, 13, QUIET, false, false);
-        text(canvas, value, r - 46, t + 30, 22, CREAM, true, true);
+        round(canvas, l, t, r, b, 13, palette.panel);
+        text(canvas, label, l + 12, t + 28, 13, palette.muted, false, false);
+        text(canvas, value, r - 46, t + 30, 22, palette.text, true, true);
     }
 
-    private void button(Canvas canvas, float l, float t, float r, float b, String label, boolean primary,
+    private void button(Canvas canvas, GamePalette theme, float l, float t, float r, float b, String label, boolean primary,
                         boolean interactive, Runnable action) {
-        boolean down = interactive && armedHit != null && armedHit.label.equals(label);
-        int fill = primary ? GOLD : PANEL;
+        boolean down = armedHit != null && armedHit.label.equals(label);
+        int fill = primary ? theme.accent : theme.panel;
         float displacement = down ? 2 : 0;
-        round(canvas, l, t + displacement, r, b - displacement, 14, down ? mix(fill, INK, .13f) : fill);
-        if (!primary) outline(canvas, l, t + displacement, r, b - displacement, 14, EDGE, 1);
-        text(canvas, label, (l + r) / 2, (t + b) / 2 + 6, 16, primary ? INK : CREAM, true, true);
+        round(canvas, l, t + displacement, r, b - displacement, 14, down ? mix(fill, theme.shadow, .13f) : fill);
+        if (!primary) outline(canvas, l, t + displacement, r, b - displacement, 14, theme.border, 1);
+        text(canvas, label, (l + r) / 2, (t + b) / 2 + 6, 16, primary ? theme.onAccent : theme.text, true, true);
         if (interactive) hits.add(new Hit(new RectF(l, t, r, b), label, action));
     }
 
     private void drawGrid(Canvas canvas, long now) {
-        round(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16, 0xff102d25);
+        round(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16, palette.grid);
         canvas.save();
         path.reset();
         path.addRoundRect(gameArea, 16, 16, Path.Direction.CW);
@@ -309,14 +398,14 @@ final class GameView extends View {
         if (largeBoard() && (cellSize < OVERVIEW_CELL_SIZE || zoom <= 1)) drawOverview(canvas, cellSize);
         else drawTiles(canvas, now, cellSize);
         canvas.restore();
-        outline(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16, 0xff396151, 1);
+        outline(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16, palette.gridBorder, 1);
     }
 
     private void drawOverview(Canvas canvas, float cellSize) {
         if (overview == null) {
             overview = Bitmap.createBitmap(field.columns, field.rows, Bitmap.Config.ARGB_8888);
             overviewRow = new int[field.columns];
-            if (field.state == Minefield.READY && field.flags == 0) overview.eraseColor(TILE);
+            if (field.state == Minefield.READY && field.flags == 0) overview.eraseColor(palette.swatch);
             else refreshOverview();
         }
         overviewBounds.set(left, top, left + field.columns * cellSize, top + field.rows * cellSize);
@@ -324,11 +413,11 @@ final class GameView extends View {
     }
 
     private int overviewColor(int cell) {
-        if (cell == field.exploded) return RED;
+        if (cell == field.exploded) return palette.danger;
         if (field.cells[cell] == Minefield.FLAGGED)
-            return field.state == Minefield.LOST && field.numbers[cell] != Minefield.MINE ? RED : GOLD;
-        if (field.state == Minefield.LOST && field.numbers[cell] == Minefield.MINE) return QUIET;
-        return field.cells[cell] == Minefield.OPEN ? OPEN : TILE;
+            return field.state == Minefield.LOST && field.numbers[cell] != Minefield.MINE ? palette.danger : palette.accent;
+        if (field.state == Minefield.LOST && field.numbers[cell] == Minefield.MINE) return palette.muted;
+        return field.cells[cell] == Minefield.OPEN ? palette.revealed : palette.swatch;
     }
 
     private void refreshOverview() {
@@ -378,15 +467,15 @@ final class GameView extends View {
                         (1 - progress(now - revealedAt, 110)) * progress(now - revealedAt, 25);
                 boolean hit = field.exploded == cell && field.state == Minefield.LOST;
                 boolean mine = hit || (mineAmount > 0 && field.numbers[cell] == Minefield.MINE);
-                int fill = mix(TILE, OPEN, open);
-                if (mine) fill = hit ? mix(RED, 0xffae5046, .35f) : mix(TILE, OPEN, mineAmount);
-                if (flash > 0) fill = mix(fill, GOLD, flash * .47f);
+                int fill = mix(palette.swatch, palette.revealed, open);
+                if (mine) fill = hit ? palette.hitMine : mix(palette.swatch, palette.revealed, mineAmount);
+                if (flash > 0) fill = mix(fill, palette.accent, flash * .47f);
                 float sink = cell == pressed ? pressedAmount : cell == rebounding ? reboundAmount : 0;
                 if (pressGroup != null && field.cells[cell] == Minefield.COVERED &&
                         Minefield.contains(pressGroup, cell - pressed))
                     sink = pressedAmount * .65f;
-                if (sink > 0) fill = mix(fill, GOLD, .19f * sink);
-                if (entrance < 1) fill = mix(fill, MINT, .25f * (1 - entrance));
+                if (sink > 0) fill = mix(fill, palette.accent, .19f * sink);
+                if (entrance < 1) fill = mix(fill, palette.decor, .25f * (1 - entrance));
                 float l = left + x * cellSize + gap / 2, t = top + y * cellSize + gap / 2;
                 float tile = cellSize - gap, cx = l + tile / 2, cy = t + tile / 2;
                 float remaining = 1 - entrance;
@@ -399,7 +488,7 @@ final class GameView extends View {
                     canvas.drawRect(cx - half, cy - half, cx + half, cy + half, paint);
                 } else round(canvas, cx - half, cy - half, cx + half, cy + half, radius, fill);
                 if (cellSize >= 12 && (open < .99f || sink > 0)) {
-                    int edge = sink > 0 ? color(GOLD, .58f * sink) : color(EDGE, .9f * (1 - open));
+                    int edge = sink > 0 ? color(palette.accent, .58f * sink) : color(palette.border, .9f * (1 - open));
                     outline(canvas, cx - half, cy - half, cx + half, cy + half, radius, edge, .9f);
                 }
                 drawCellMark(canvas, cell, cx, cy, cellSize, now, open, mine, hit, mineAmount);
@@ -428,28 +517,28 @@ final class GameView extends View {
                 scale = .82f + .18f * drop + .085f * (float)Math.sin(rebound * Math.PI);
             }
             int tint = field.state == Minefield.LOST && field.numbers[cell] != Minefield.MINE ?
-                    mix(GOLD, RED, mineAmount) : GOLD;
+                    mix(palette.accent, palette.danger, mineAmount) : palette.accent;
             if (size >= 12) flag(canvas, x, y + shift, size * .65f * scale, color(tint, opacity));
             else circle(canvas, x, y + shift, Math.max(.6f, size * .30f * scale), color(tint, opacity));
         } else if (mine) {
             float opacity = hit && explosionAt > 0 && now - explosionAt < 48 ? 1 : mineAmount;
-            if (opacity > 0) mine(canvas, x, y, size * .50f, color(INK, opacity));
+            if (opacity > 0) mine(canvas, x, y, size * .50f, color(palette.shadow, opacity));
         } else if (size >= 9 && open > 0 && field.numbers[cell] > 0) {
             text(canvas, NUMBER_TEXT[field.numbers[cell]], x, y + size * .155f, size * .46f,
-                    color(NUMBERS[field.numbers[cell]], open), true, true);
+                    color(palette.numbers[field.numbers[cell]], open), true, true);
         }
     }
 
     private void drawResult(Canvas canvas, long now, boolean interactive) {
         boolean won = field.state == Minefield.WON;
         long age = now - sceneAt;
-        int accent = won ? GOLD : RED;
+        int accent = won ? palette.accent : palette.danger;
         float phase = progress(age, 305);
         float enter = ease(phase);
-        canvas.drawColor(color(0xff071915, .86f * enter));
+        canvas.drawColor(color(palette.resultShade, .86f * enter));
         float y = Math.max(26, (height - 464) / 2) + 44 * (1 - enter);
         int layer = canvas.saveLayerAlpha(0, 0, WIDTH, height, (int)(enter * 255));
-        round(canvas, 18, y, 382, y + 464, 28, 0xff1b3530);
+        round(canvas, 18, y, 382, y + 464, 28, palette.resultPanel);
         outline(canvas, 18, y, 382, y + 464, 28, color(accent, .34f), 1);
         halo(canvas, WIDTH / 2, y + 103, 137, color(accent, .25f));
         if (won) confetti(canvas, WIDTH / 2, y + 100, age);
@@ -457,22 +546,22 @@ final class GameView extends View {
         badge(canvas, WIDTH / 2, y + 100 + 12 * (1 - medal), 35 + 27 * medal, accent, !won);
         float title = ease(progress(age - 110, 230));
         text(canvas, won ? "排雷成功" : "踩到地雷", WIDTH / 2, y + 210 + 9 * (1 - title),
-                35, color(CREAM, title), true, true);
+                35, color(palette.text, title), true, true);
         resultStat(canvas, 34, y + 240, "用时", timeText(elapsed(now)), accent, age - 240);
         resultStat(canvas, 146, y + 240, "已翻开", field.opened + "/" + (field.cells.length - field.mines), accent, age - 330);
         resultStat(canvas, 258, y + 240, LEVELS[field.preset], field.columns + "×" + field.rows, accent, age - 420);
         boolean actionsEnabled = interactive && phase == 1;
-        button(canvas, 35, y + 337, 365, y + 388, "再来一局", true, actionsEnabled,
+        button(canvas, palette, 35, y + 337, 365, y + 388, "再来一局", true, actionsEnabled,
                 this::retryBoard);
-        button(canvas, 35, y + 400, 365, y + 443, "查看棋盘", false, actionsEnabled, this::showBoard);
+        button(canvas, palette, 35, y + 400, 365, y + 443, "查看棋盘", false, actionsEnabled, this::showBoard);
         canvas.restoreToCount(layer);
     }
 
     private void resultStat(Canvas canvas, float x, float y, String label, String value, int accent, long age) {
         float amount = ease(progress(age, 190));
         y += (1 - amount) * 11;
-        round(canvas, x, y, x + 108, y + 72, 12, color(0xff2b4a40, amount));
-        text(canvas, label, x + 54, y + 25, 13, color(QUIET, amount), false, true);
+        round(canvas, x, y, x + 108, y + 72, 12, color(palette.resultStat, amount));
+        text(canvas, label, x + 54, y + 25, 13, color(palette.muted, amount), false, true);
         text(canvas, value, x + 54, y + 53, value.length() > 9 ? 15 : 20, color(accent, amount), true, true);
     }
 
@@ -488,7 +577,7 @@ final class GameView extends View {
     private void confetti(Canvas canvas, float x, float y, long age) {
         float t = progress(age - 130, 875);
         if (t <= 0 || t >= 1) return;
-        int[] palette = { GOLD, MINT, BLUE, RED, CREAM };
+        int[] colors = palette.confetti;
         for (int i = 0; i < 38; i++) {
             double angle = i * 2 * Math.PI / 38;
             float reach = (75 + i * 31 % 125) * ease(t);
@@ -496,7 +585,7 @@ final class GameView extends View {
             if (px < 24 || px > 376 || py < y - 80 || py > y + 85) continue;
             canvas.save();
             canvas.rotate(i * 29 + t * 250, px, py);
-            round(canvas, px - 2, py - 3, px + 2, py + 3, 1, color(palette[i % palette.length], 1 - t));
+            round(canvas, px - 2, py - 3, px + 2, py + 3, 1, color(colors[i % colors.length], 1 - t));
             canvas.restore();
         }
     }
@@ -505,14 +594,14 @@ final class GameView extends View {
         float t = progress(age - 40, 520);
         if (t <= 0) return;
         float radius = size * (.25f + 1.72f * ease(t));
-        halo(canvas, x, y, size * (.62f + .56f * t), color(GOLD, .72f * Math.max(0, 1 - t * 3)));
-        ring(canvas, x, y, radius, color(RED, .85f * (1 - t) * (1 - t)), 1.8f);
+        halo(canvas, x, y, size * (.62f + .56f * t), color(palette.accent, .72f * Math.max(0, 1 - t * 3)));
+        ring(canvas, x, y, radius, color(palette.danger, .85f * (1 - t) * (1 - t)), 1.8f);
         for (int i = 0; i < 17; i++) {
             double angle = i * 2 * Math.PI / 17;
             float dx = (float)Math.cos(angle), dy = (float)Math.sin(angle);
             float travel = radius * (.59f + (i * 5 % 17) * .033f);
             float px = x + dx * travel, py = y + dy * travel + size * t * t * .34f;
-            int tint = color(i % 3 == 0 ? RED : GOLD, 1 - t);
+            int tint = color(i % 3 == 0 ? palette.danger : palette.accent, 1 - t);
             line(canvas, px - dx * size * .2f * (1 - t), py - dy * size * .2f * (1 - t), px, py, tint, 2);
             circle(canvas, px, py, Math.max(1, size * .042f), tint);
         }
@@ -537,7 +626,8 @@ final class GameView extends View {
             line(canvas, x, y, x + (float)Math.cos(angle) * size * .49f,
                     y + (float)Math.sin(angle) * size * .49f, shade, size * .09f);
         }
-        circle(canvas, x - .10f * size, y - .10f * size, size * .06f, color(CREAM, Color.alpha(shade) / 255f));
+        circle(canvas, x - .10f * size, y - .10f * size, size * .06f,
+                color(palette.highlight, Color.alpha(shade) / 255f));
     }
 
     private void halo(Canvas canvas, float x, float y, float radius, int tint) {
@@ -591,12 +681,6 @@ final class GameView extends View {
         return (shade & 0x00ffffff) | (Math.round(255 * clamp(alpha, 0, 1)) << 24);
     }
 
-    private static int mix(int a, int b, float ratio) {
-        return Color.rgb(Math.round(Color.red(a) + (Color.red(b) - Color.red(a)) * ratio),
-                Math.round(Color.green(a) + (Color.green(b) - Color.green(a)) * ratio),
-                Math.round(Color.blue(a) + (Color.blue(b) - Color.blue(a)) * ratio));
-    }
-
     private static float clamp(float value, float low, float high) { return Math.max(low, Math.min(high, value)); }
     private static float progress(float time, float duration) { return clamp(time / duration, 0, 1); }
     private static float ease(float phase) { float remain = 1 - phase; return 1 - remain * remain * remain; }
@@ -608,6 +692,19 @@ final class GameView extends View {
             if (mixingInput) return true;
             downX = x;
             downY = y;
+            int index = scene == Scene.HOME ? swatchAt(x, y) : -1;
+            if (index >= 0) {
+                long now = SystemClock.uptimeMillis();
+                armedHit = null;
+                boardGesture = false;
+                swatchPressScale = swatchScale(index, now);
+                pressedSwatch = index;
+                swatchPressedAt = now;
+                swatchCanceled = false;
+                activeUntil = Math.max(activeUntil, now + SWATCH_PRESS_MILLIS);
+                invalidate();
+                return true;
+            }
             armedHit = hitAt(x, y);
             boardGesture = scene == Scene.BOARD && armedHit == null && gameArea.contains(x, y);
             dragging = false;
@@ -630,6 +727,26 @@ final class GameView extends View {
             invalidate();
             return true;
         }
+        if (pressedSwatch >= 0) {
+            if (action == MotionEvent.ACTION_POINTER_DOWN) swatchCanceled = true;
+            if (action == MotionEvent.ACTION_MOVE || action == MotionEvent.ACTION_UP) {
+                swatchCanceled |= outsideTapSlop(x, y);
+                for (int i = 0; !swatchCanceled && i < event.getHistorySize(); i++) {
+                    swatchCanceled = outsideTapSlop(toBoardX(event.getHistoricalX(i)),
+                            event.getHistoricalY(i) / density);
+                }
+            }
+            if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL) {
+                int index = pressedSwatch;
+                boolean activate = action == MotionEvent.ACTION_UP && !swatchCanceled;
+                releaseSwatch();
+                if (activate) {
+                    performClick();
+                    choosePalette(index);
+                }
+            }
+            return true;
+        }
         if (boardGesture) pinch.onTouchEvent(event);
         if (action == MotionEvent.ACTION_POINTER_DOWN) {
             armedHit = null;
@@ -648,7 +765,7 @@ final class GameView extends View {
         if (action == MotionEvent.ACTION_MOVE) {
             if (pinch.isInProgress() || event.getPointerCount() != 1) return true;
             float dx = x - downX, dy = y - downY;
-            if (dx * dx + dy * dy > 49) {
+            if (outsideTapSlop(x, y)) {
                 armedHit = null;
                 dragging = true;
                 stopPress();
@@ -667,7 +784,7 @@ final class GameView extends View {
             boolean flag = flagTool;
             boolean move = moveArmed;
             armedHit = null;
-            boolean stationary = !dragging && (x - downX) * (x - downX) + (y - downY) * (y - downY) <= 49;
+            boolean stationary = !dragging && !outsideTapSlop(x, y);
             stopPress();
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
@@ -691,7 +808,57 @@ final class GameView extends View {
 
     @Override public boolean performClick() { super.performClick(); return true; }
 
+    @Override public AccessibilityNodeProvider getAccessibilityNodeProvider() {
+        return scene == Scene.HOME ? paletteAccessibility : super.getAccessibilityNodeProvider();
+    }
+
+    @Override public boolean dispatchHoverEvent(MotionEvent event) {
+        AccessibilityManager manager = getContext().getSystemService(AccessibilityManager.class);
+        if (scene == Scene.HOME && manager != null && manager.isTouchExplorationEnabled()) {
+            int action = event.getActionMasked();
+            if (action == MotionEvent.ACTION_HOVER_ENTER || action == MotionEvent.ACTION_HOVER_MOVE) {
+                int index = swatchAt(toBoardX(event.getX()), event.getY() / density);
+                paletteAccessibility.hover(index);
+                if (index >= 0) return true;
+            } else if (action == MotionEvent.ACTION_HOVER_EXIT && paletteAccessibility.hovered >= 0) {
+                paletteAccessibility.hover(-1);
+                return true;
+            }
+        }
+        return super.dispatchHoverEvent(event);
+    }
+
     private float toBoardX(float screenX) { return (screenX - viewportLeft) / density; }
+
+    private boolean outsideTapSlop(float x, float y) {
+        float dx = x - downX, dy = y - downY;
+        return dx * dx + dy * dy > 49;
+    }
+
+    private void releaseSwatch() {
+        int index = pressedSwatch;
+        long now = SystemClock.uptimeMillis();
+        swatchReleaseScale[index] = swatchScale(index, now);
+        swatchReleasedAt[index] = now;
+        pressedSwatch = -1;
+        activeUntil = Math.max(activeUntil, now + SWATCH_RELEASE_MILLIS);
+        invalidate();
+    }
+
+    private void choosePalette(int index) {
+        GamePalette choice = PALETTES[index];
+        if (choice == palette) return;
+        if (Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled()) {
+            if (paletteWaves.isEmpty()) paletteBase = palette;
+            paletteWaves.add(new PaletteWave(choice, swatchX(index), swatchY(), SystemClock.uptimeMillis()));
+        } else paletteWaves.clear();
+        palette = choice;
+        overview = null;
+        preferences.edit().putString(PALETTE_KEY, choice.name()).apply();
+        paletteAccessibility.sendEvent(index, AccessibilityEvent.TYPE_VIEW_SELECTED);
+        sendAccessibilityEvent(AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED);
+        invalidate();
+    }
 
     private Hit hitAt(float x, float y) {
         for (int i = hits.size() - 1; i >= 0; i--)
@@ -798,21 +965,22 @@ final class GameView extends View {
         int rate = customMineRate != 0 ? customMineRate
                 : Minefield.rateForMines(customWidth, customHeight, customMines);
         dismissGameDialog();
-        gameDialog = CustomBoardDialog.show(activity, customWidth, customHeight, rate, noGuess, (columns, rows, percent) -> {
-            customWidth = columns;
-            customHeight = rows;
-            customMineRate = percent;
-            customMines = Minefield.minesForRate(columns, rows, percent);
-            selection = 3;
-            invalidate();
-        });
+        gameDialog = CustomBoardDialog.show(activity, palette, customWidth, customHeight, rate, noGuess,
+                (columns, rows, percent) -> {
+                    customWidth = columns;
+                    customHeight = rows;
+                    customMineRate = percent;
+                    customMines = Minefield.minesForRate(columns, rows, percent);
+                    selection = 3;
+                    invalidate();
+                });
     }
 
     private void newFromMenu() {
         if (field != null && !field.isOver() && (field.state == Minefield.PLAYING || field.flags > 0)) {
             dismissGameDialog();
-            gameDialog = new GameDialog(activity, "开始新游戏");
-            gameDialog.addContent(GameDialog.text(activity, "开始新游戏会替换上局进度。", 15, CREAM, false), 12);
+            gameDialog = new GameDialog(activity, palette, "开始新游戏");
+            gameDialog.addContent(GameDialog.text(activity, "开始新游戏会替换上局进度。", 15, palette.text, false), 12);
             gameDialog.show("开始", this::startSelectedBoard);
         } else startSelectedBoard();
     }
@@ -888,6 +1056,11 @@ final class GameView extends View {
         if (scene == next) return;
         boolean togglesResult = (scene == Scene.BOARD && next == Scene.RESULT) ||
                 (scene == Scene.RESULT && next == Scene.BOARD);
+        if (scene == Scene.HOME) {
+            paletteWaves.clear();
+            if (pressedSwatch >= 0) releaseSwatch();
+            paletteAccessibility.clear();
+        }
         stopPress();
         armedHit = null;
         hits.clear();
@@ -897,7 +1070,7 @@ final class GameView extends View {
         scene = next;
         sceneAt = SystemClock.uptimeMillis();
         mixingInput = !togglesResult;
-        setContentDescription(appName + (next == Scene.HOME ? "，选择模式和难度" :
+        setContentDescription(appName + (next == Scene.HOME ? "，选择模式、难度和配色" :
                 next == Scene.RESULT ? "结算" : "棋盘"));
         invalidate();
     }
@@ -984,8 +1157,8 @@ final class GameView extends View {
     boolean back() {
         if (scene == Scene.HOME) {
             dismissGameDialog();
-            gameDialog = new GameDialog(activity, "退出游戏");
-            gameDialog.addContent(GameDialog.text(activity, "确定退出游戏吗？", 15, CREAM, false), 12);
+            gameDialog = new GameDialog(activity, palette, "退出游戏");
+            gameDialog.addContent(GameDialog.text(activity, "确定退出游戏吗？", 15, palette.text, false), 12);
             gameDialog.show("退出", activity::finish);
         } else if (scene == Scene.SPLASH) transition(Scene.HOME);
         else if (scene == Scene.RESULT) showBoard();
@@ -1003,6 +1176,8 @@ final class GameView extends View {
     void pause() {
         running = false;
         removeCallbacks(clockTick);
+        paletteWaves.clear();
+        if (pressedSwatch >= 0) releaseSwatch();
         stopPress();
         cancelGeneration();
         pauseClock();
@@ -1058,6 +1233,119 @@ final class GameView extends View {
             prepareBoard();
         } catch (IOException | IllegalArgumentException error) {
             android.util.Log.w("MineSweeper", "Failed to load board", error);
+        }
+    }
+
+    private final class PaletteAccessibility extends AccessibilityNodeProvider {
+        private int focused = -1, hovered = -1;
+
+        @Override public AccessibilityNodeInfo createAccessibilityNodeInfo(int index) {
+            if (scene != Scene.HOME) return null;
+            if (index == HOST_VIEW_ID) {
+                AccessibilityNodeInfo host = AccessibilityNodeInfo.obtain(GameView.this);
+                onInitializeAccessibilityNodeInfo(host);
+                host.setClickable(false);
+                host.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+                for (int i = 0; i < PALETTES.length; i++) host.addChild(GameView.this, i);
+                return host;
+            }
+            if (index < 0 || index >= PALETTES.length) return null;
+            AccessibilityNodeInfo node = AccessibilityNodeInfo.obtain(GameView.this, index);
+            node.setParent(GameView.this);
+            node.setPackageName(getContext().getPackageName());
+            node.setClassName(Button.class.getName());
+            node.setText(PALETTES[index].label);
+            node.setSelected(PALETTES[index] == palette);
+            node.setEnabled(isEnabled());
+            node.setFocusable(true);
+            node.setClickable(true);
+            node.setAccessibilityFocused(index == focused);
+            node.setVisibleToUser(isShown() && getWindowVisibility() == VISIBLE);
+            node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
+            node.addAction(index == focused ? AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
+                    : AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS);
+            float x = swatchX(index), y = swatchY();
+            float half = SWATCH_WIDTH / 2;
+            Rect bounds = new Rect((int)(viewportLeft + (x - half) * density), (int)((y - SWATCH_TOP) * density),
+                    (int)Math.ceil(viewportLeft + (x + half) * density), (int)Math.ceil((y + SWATCH_BOTTOM) * density));
+            node.setBoundsInParent(bounds);
+            int[] location = new int[2];
+            getLocationOnScreen(location);
+            bounds.offset(location[0], location[1]);
+            node.setBoundsInScreen(bounds);
+            return node;
+        }
+
+        @Override public AccessibilityNodeInfo findFocus(int focus) {
+            return focus == AccessibilityNodeInfo.FOCUS_ACCESSIBILITY && focused >= 0
+                    ? createAccessibilityNodeInfo(focused) : null;
+        }
+
+        @Override public boolean performAction(int index, int action, Bundle arguments) {
+            if (scene != Scene.HOME || index < 0 || index >= PALETTES.length) return false;
+            if (action == AccessibilityNodeInfo.ACTION_CLICK && !mixingInput && isEnabled()) {
+                choosePalette(index);
+                sendEvent(index, AccessibilityEvent.TYPE_VIEW_CLICKED);
+                return true;
+            }
+            if (action == AccessibilityNodeInfo.ACTION_ACCESSIBILITY_FOCUS && focused != index) {
+                clearFocus();
+                focused = index;
+                sendEvent(index, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUSED);
+                invalidate();
+                return true;
+            }
+            if (action == AccessibilityNodeInfo.ACTION_CLEAR_ACCESSIBILITY_FOCUS && focused == index) {
+                clearFocus();
+                invalidate();
+                return true;
+            }
+            return false;
+        }
+
+        void hover(int index) {
+            if (hovered == index) return;
+            int old = hovered;
+            hovered = index;
+            sendEvent(index, AccessibilityEvent.TYPE_VIEW_HOVER_ENTER);
+            sendEvent(old, AccessibilityEvent.TYPE_VIEW_HOVER_EXIT);
+        }
+
+        void clear() {
+            hover(-1);
+            clearFocus();
+        }
+
+        private void clearFocus() {
+            int old = focused;
+            focused = -1;
+            sendEvent(old, AccessibilityEvent.TYPE_VIEW_ACCESSIBILITY_FOCUS_CLEARED);
+        }
+
+        void sendEvent(int index, int type) {
+            if (index < 0 || getParent() == null) return;
+            AccessibilityManager manager = getContext().getSystemService(AccessibilityManager.class);
+            if (manager == null || !manager.isEnabled()) return;
+            AccessibilityEvent event = AccessibilityEvent.obtain(type);
+            event.setSource(GameView.this, index);
+            event.setPackageName(getContext().getPackageName());
+            event.setClassName(Button.class.getName());
+            event.setEnabled(isEnabled());
+            event.getText().add(PALETTES[index].label);
+            getParent().requestSendAccessibilityEvent(GameView.this, event);
+        }
+    }
+
+    private static final class PaletteWave {
+        final GamePalette theme;
+        final float x, y;
+        final long startedAt;
+
+        PaletteWave(GamePalette theme, float x, float y, long startedAt) {
+            this.theme = theme;
+            this.x = x;
+            this.y = y;
+            this.startedAt = startedAt;
         }
     }
 

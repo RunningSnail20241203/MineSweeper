@@ -25,27 +25,30 @@ import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 import static com.local.minesweeper.GameDialog.MEDIUM;
 import static com.local.minesweeper.GameDialog.dp;
 import static com.local.minesweeper.GameDialog.text;
-import static com.local.minesweeper.GameView.*;
+import static com.local.minesweeper.GameView.estimatedDifficulty;
 
 final class CustomBoardDialog {
     interface OnApply {
         void apply(int columns, int rows, int rate);
     }
 
-    static GameDialog show(Activity activity, int columns, int rows, int rate, boolean noGuess, OnApply onApply) {
-        GameDialog dialog = new GameDialog(activity, "自定义棋盘");
+    static GameDialog show(Activity activity, GamePalette palette, int columns, int rows, int rate,
+                           boolean noGuess, OnApply onApply) {
+        GameDialog dialog = new GameDialog(activity, palette, "自定义棋盘");
         LinearLayout columnsRow = new LinearLayout(activity);
         columnsRow.setOrientation(LinearLayout.HORIZONTAL);
         columnsRow.setBaselineAligned(false);
         dialog.addContent(columnsRow, 16);
-        Wheel widthPicker = addWheel(columnsRow, "列数", Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, columns, "");
-        Wheel heightPicker = addWheel(columnsRow, "行数", Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, rows, "");
-        Wheel ratePicker = addWheel(columnsRow, "雷率", 1, 99, rate, "%");
+        Wheel widthPicker = addWheel(columnsRow, palette, "列数",
+                Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, columns, "");
+        Wheel heightPicker = addWheel(columnsRow, palette, "行数",
+                Minefield.MIN_CUSTOM_SIZE, Minefield.MAX_CUSTOM_SIZE, rows, "");
+        Wheel ratePicker = addWheel(columnsRow, palette, "雷率", 1, 99, rate, "%");
 
-        TextView preview = text(activity, "", 15, CREAM, true);
+        TextView preview = text(activity, "", 15, palette.text, true);
         preview.setGravity(Gravity.CENTER);
         dialog.addContent(preview, 12);
-        TextView warning = text(activity, "", 13, GOLD, false);
+        TextView warning = text(activity, "", 13, palette.accent, false);
         if (noGuess) {
             warning.setGravity(Gravity.CENTER);
             warning.setMinLines(2);
@@ -74,7 +77,8 @@ final class CustomBoardDialog {
         return dialog;
     }
 
-    private static Wheel addWheel(LinearLayout row, String label, int min, int max, int value, String suffix) {
+    private static Wheel addWheel(LinearLayout row, GamePalette palette, String label, int min, int max, int value,
+                                  String suffix) {
         Context context = row.getContext();
         LinearLayout column = new LinearLayout(context);
         column.setOrientation(LinearLayout.VERTICAL);
@@ -82,11 +86,11 @@ final class CustomBoardDialog {
         if (row.getChildCount() > 0) params.leftMargin = dp(context, 8);
         row.addView(column, params);
 
-        TextView heading = text(context, label, 14, QUIET, true);
+        TextView heading = text(context, label, 14, palette.muted, true);
         heading.setGravity(Gravity.CENTER);
         heading.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
         column.addView(heading);
-        Wheel wheel = new Wheel(context, label, min, max, value, suffix);
+        Wheel wheel = new Wheel(context, palette, label, min, max, value, suffix);
         LinearLayout.LayoutParams wheelParams = new LinearLayout.LayoutParams(MATCH_PARENT, dp(context, 118));
         wheelParams.topMargin = dp(context, 6);
         column.addView(wheel, wheelParams);
@@ -94,6 +98,7 @@ final class CustomBoardDialog {
     }
 
     private static final class Wheel extends View {
+        private final GamePalette palette;
         private final int min, max, rowHeight, slop, minFling, maxFling;
         private final String suffix;
         private final OverScroller scroller;
@@ -104,8 +109,9 @@ final class CustomBoardDialog {
         private boolean dragging;
         Runnable onChange;
 
-        Wheel(Context context, String label, int min, int max, int value, String suffix) {
+        Wheel(Context context, GamePalette palette, String label, int min, int max, int value, String suffix) {
             super(context);
+            this.palette = palette;
             this.min = min;
             this.max = max;
             this.suffix = suffix;
@@ -138,11 +144,11 @@ final class CustomBoardDialog {
         @Override protected void onDraw(Canvas canvas) {
             float middle = getHeight() / 2f, halfRow = rowHeight / 2f;
             float inset = dp(getContext(), 4), radius = dp(getContext(), 12);
-            paint.setColor(isFocused() ? GOLD : EDGE);
+            paint.setColor(isFocused() ? palette.accent : palette.border);
             canvas.drawRoundRect(0, 0, getWidth(), getHeight(), radius, radius, paint);
-            paint.setColor(INK);
+            paint.setColor(palette.background);
             canvas.drawRoundRect(1, 1, getWidth() - 1, getHeight() - 1, radius, radius, paint);
-            paint.setColor(PANEL);
+            paint.setColor(palette.panel);
             canvas.drawRoundRect(inset, middle - halfRow, getWidth() - inset, middle + halfRow, radius, radius, paint);
             int selected = value();
             for (int item = Math.max(min, selected - 2); item <= Math.min(max, selected + 2); item++) {
@@ -150,7 +156,7 @@ final class CustomBoardDialog {
                 boolean centered = item == selected;
                 paint.setTypeface(centered ? MEDIUM : Typeface.DEFAULT);
                 paint.setTextSize(dp(getContext(), centered ? 23 : 18));
-                paint.setColor(centered ? GOLD : QUIET);
+                paint.setColor(centered ? palette.accent : palette.muted);
                 if (!centered) {
                     float fade = Math.max(0, 1 - Math.abs(y - middle) / (2 * rowHeight));
                     paint.setAlpha(Math.round(255 * fade));

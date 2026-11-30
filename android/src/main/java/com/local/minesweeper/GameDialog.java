@@ -18,17 +18,18 @@ import android.widget.TextView;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
-import static com.local.minesweeper.GameView.*;
 
 final class GameDialog {
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private final Activity activity;
+    private final GamePalette palette;
     private final Dialog dialog;
     private final LinearLayout panel;
 
-    GameDialog(Activity activity, String title) {
+    GameDialog(Activity activity, GamePalette palette, String title) {
         this.activity = activity;
+        this.palette = palette;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setTitle(title);
@@ -38,8 +39,8 @@ final class GameDialog {
         panel.setOrientation(LinearLayout.VERTICAL);
         int inset = dp(activity, 18);
         panel.setPadding(inset, inset, inset, inset);
-        panel.setBackground(rounded(activity, DARK, EDGE, 24));
-        TextView heading = text(activity, title, 22, CREAM, true);
+        panel.setBackground(rounded(activity, palette.surface, palette.border, 24));
+        TextView heading = text(activity, title, 22, palette.text, true);
         if (Build.VERSION.SDK_INT >= 28) heading.setAccessibilityHeading(true);
         panel.addView(heading);
     }
@@ -90,7 +91,7 @@ final class GameDialog {
                 WRAP_CONTENT);
     }
 
-    static Button addButton(LinearLayout row, String label, boolean primary) {
+    private Button addButton(LinearLayout row, String label, boolean primary) {
         Context context = row.getContext();
         Button button = new Button(context);
         button.setText(label);
@@ -107,15 +108,17 @@ final class GameDialog {
         return button;
     }
 
-    static void styleButton(Button button, boolean primary) {
+    private void styleButton(Button button, boolean primary) {
         Context context = button.getContext();
-        button.setTextColor(primary ? INK : CREAM);
+        button.setTextColor(primary ? palette.onAccent : palette.text);
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_pressed},
-                rounded(context, primary ? 0xffddbb70 : TILE, primary ? 0 : EDGE, 14));
+                rounded(context, primary ? palette.pressedAccent : palette.swatch, primary ? 0 : palette.border, 14));
         background.addState(new int[] {android.R.attr.state_focused},
-                rounded(context, primary ? GOLD : PANEL, primary ? CREAM : GOLD, 14));
-        background.addState(new int[0], rounded(context, primary ? GOLD : PANEL, primary ? 0 : EDGE, 14));
+                rounded(context, primary ? palette.accent : palette.panel,
+                        primary ? palette.highlight : palette.accent, 14));
+        background.addState(new int[0],
+                rounded(context, primary ? palette.accent : palette.panel, primary ? 0 : palette.border, 14));
         button.setBackground(background);
     }
 
