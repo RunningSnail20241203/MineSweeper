@@ -1,6 +1,7 @@
 package com.local.minesweeper;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.media.AudioAttributes;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
@@ -20,9 +21,11 @@ final class GameAudio {
     private static final int REVEAL_SPACING_MILLIS = 35;
     private static final int MUSIC_FADE_MILLIS = 650;
     private static final int MUSIC_FADE_STEP_MILLIS = 20;
-    private static final float MUSIC_VOLUME = .42f;
+    private static final String MUSIC_VOLUME_KEY = "music_volume";
+    private static final String EFFECT_VOLUME_KEY = "effect_volume";
 
     private final Context context;
+    private final SharedPreferences preferences;
     private final AudioManager manager;
     private final AudioAttributes musicAttributes;
     private final AudioManager.OnAudioFocusChangeListener focusListener = this::onFocusChange;
@@ -37,11 +40,15 @@ final class GameAudio {
     private GamePalette palette;
     private MediaPlayer music, fadingMusic;
     private int musicTrack;
+    private int musicVolume, effectVolume;
     private long fadeStartedAt;
     private boolean foreground, focused;
 
     GameAudio(Context context) {
         this.context = context;
+        preferences = context.getSharedPreferences("minesweeper", Context.MODE_PRIVATE);
+        musicVolume = preferences.getInt(MUSIC_VOLUME_KEY, 42);
+        effectVolume = preferences.getInt(EFFECT_VOLUME_KEY, 100);
         manager = context.getSystemService(AudioManager.class);
         musicAttributes = new AudioAttributes.Builder()
                 .setUsage(AudioAttributes.USAGE_GAME)
@@ -66,14 +73,6 @@ final class GameAudio {
         effects.setOnLoadCompleteListener((pool, sample, status) -> loaded.put(sample, status == 0));
         loadTheme(GamePalette.PINE, R.raw.pine_music, R.raw.pine_button, R.raw.pine_cell_tap,
                 R.raw.pine_reveal, R.raw.pine_flag, R.raw.pine_mine);
-        loadTheme(GamePalette.SKY, R.raw.sky_music, R.raw.sky_button, R.raw.sky_cell_tap,
-                R.raw.sky_reveal, R.raw.sky_flag, R.raw.sky_mine);
-        loadTheme(GamePalette.SAND, R.raw.sand_music, R.raw.sand_button, R.raw.sand_cell_tap,
-                R.raw.sand_reveal, R.raw.sand_flag, R.raw.sand_mine);
-        loadTheme(GamePalette.BLOSSOM, R.raw.blossom_music, R.raw.blossom_button, R.raw.blossom_cell_tap,
-                R.raw.blossom_reveal, R.raw.blossom_flag, R.raw.blossom_mine);
-        loadTheme(GamePalette.SNOW, R.raw.snow_music, R.raw.snow_button, R.raw.snow_cell_tap,
-                R.raw.snow_reveal, R.raw.snow_flag, R.raw.snow_mine);
     }
 
     private void loadTheme(GamePalette theme, int track, int button, int cellTap, int reveal, int flag, int mine) {
@@ -94,6 +93,27 @@ final class GameAudio {
         updateMusic();
     }
 
+    int musicVolume() { return musicVolume; }
+
+    int effectVolume() { return effectVolume; }
+
+    void setMusicVolume(int percent) {
+        musicVolume = percent;
+        applyMusicVolume(fadingMusic == null ? 1f : Math.min(1f, musicFadeProgress()));
+    }
+
+    void setEffectVolume(int percent) {
+        effectVolume = percent;
+        float volume = percent / 100f;
+        for (int i = 0; i < streams.size(); i++) {
+            effects.setVolume(streams.valueAt(i), volume, volume);
+        }
+    }
+
+    void saveVolumes() {
+        preferences.edit().putInt(MUSIC_VOLUME_KEY, musicVolume).putInt(EFFECT_VOLUME_KEY, effectVolume).apply();
+    }
+
     private void updateMusic() {
         int track = tracks[palette.ordinal()];
         if (fadingMusic != null || track == musicTrack) return;
@@ -101,7 +121,7 @@ final class GameAudio {
                 AudioManager.AUDIO_SESSION_ID_GENERATE);
         if (next == null) return;
         boolean crossfade = focused && music != null;
-        float volume = crossfade ? 0f : MUSIC_VOLUME;
+        float volume = crossfade ? 0f : musicVolume / 100f;
         next.setLooping(true);
         next.setVolume(volume, volume);
         next.setOnErrorListener((player, what, extra) -> {
@@ -123,19 +143,33 @@ final class GameAudio {
         }
     }
 
+    private float musicFadeProgress() {
+        return (SystemClock.uptimeMillis() - fadeStartedAt) / (float) MUSIC_FADE_MILLIS;
+    }
+
     private void advanceMusicFade() {
-        float progress = (SystemClock.uptimeMillis() - fadeStartedAt) / (float) MUSIC_FADE_MILLIS;
+        float progress = musicFadeProgress();
         if (progress >= 1f) {
             finishMusicFade();
             updateMusic();
             return;
         }
+        applyMusicVolume(progress);
+        musicHandler.postDelayed(fadeMusic, MUSIC_FADE_STEP_MILLIS);
+    }
+
+    private void applyMusicVolume(float progress) {
+        if (music == null) return;
+        float volume = musicVolume / 100f;
+        if (fadingMusic == null) {
+            music.setVolume(volume, volume);
+            return;
+        }
         double angle = progress * Math.PI / 2;
-        float fadeIn = MUSIC_VOLUME * (float) Math.sin(angle);
-        float fadeOut = MUSIC_VOLUME * (float) Math.cos(angle);
+        float fadeIn = volume * (float) Math.sin(angle);
+        float fadeOut = volume * (float) Math.cos(angle);
         music.setVolume(fadeIn, fadeIn);
         fadingMusic.setVolume(fadeOut, fadeOut);
-        musicHandler.postDelayed(fadeMusic, MUSIC_FADE_STEP_MILLIS);
     }
 
     private void finishMusicFade() {
@@ -143,7 +177,7 @@ final class GameAudio {
         musicHandler.removeCallbacks(fadeMusic);
         fadingMusic.release();
         fadingMusic = null;
-        if (music != null) music.setVolume(MUSIC_VOLUME, MUSIC_VOLUME);
+        applyMusicVolume(1f);
     }
 
     void resume() {
@@ -199,11 +233,12 @@ final class GameAudio {
     }
 
     private void play(Effect effect, int repeats, float rate) {
-        if (!focused) return;
+        if (!focused || effectVolume == 0) return;
         int sample = samples[palette.ordinal()][effect.ordinal()];
         if (!loaded.get(sample)) return;
         stopSample(sample);
-        streams.put(sample, effects.play(sample, 1, 1, 1, repeats, rate));
+        float volume = effectVolume / 100f;
+        streams.put(sample, effects.play(sample, volume, volume, 1, repeats, rate));
     }
 
     private void stopSample(int sample) {

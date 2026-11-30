@@ -5,15 +5,20 @@ import android.app.Dialog;
 import android.content.Context;
 import android.graphics.Color;
 import android.graphics.Typeface;
+import android.graphics.drawable.ClipDrawable;
 import android.graphics.drawable.ColorDrawable;
+import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.graphics.drawable.LayerDrawable;
 import android.graphics.drawable.StateListDrawable;
 import android.os.Build;
+import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.SeekBar;
 import android.widget.TextView;
 
 import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
@@ -53,6 +58,59 @@ final class GameDialog {
         panel.addView(view, params);
     }
 
+    private void addVolumeSlider(String label, boolean soundEffects) {
+        int volume = soundEffects ? audio.effectVolume() : audio.musicVolume();
+        TextView value = text(activity, label + " " + volume + "%", 15, palette.text, true);
+        value.setImportantForAccessibility(View.IMPORTANT_FOR_ACCESSIBILITY_NO);
+        addContent(value, 12);
+
+        SeekBar slider = new SeekBar(activity, null, 0, R.style.VolumeSeekBar);
+        slider.setContentDescription(label);
+        slider.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        slider.setMinimumHeight(dp(activity, 48));
+        GradientDrawable fill = rounded(activity, palette.accent, 0, 4);
+        LayerDrawable track = new LayerDrawable(new Drawable[] {
+                rounded(activity, palette.panel, palette.border, 5),
+                new ClipDrawable(fill, Gravity.LEFT, ClipDrawable.HORIZONTAL)
+        });
+        track.setId(0, android.R.id.background);
+        track.setId(1, android.R.id.progress);
+        int border = dp(activity, 1);
+        track.setLayerInset(1, border, border, border, border);
+        slider.setProgressDrawable(track);
+        slider.setMax(100);
+        slider.setProgress(volume);
+        slider.setSoundEffectsEnabled(false);
+        slider.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            private boolean tracking, changed;
+
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                if (!fromUser) return;
+                value.setText(label + " " + progress + "%");
+                if (soundEffects) audio.setEffectVolume(progress);
+                else audio.setMusicVolume(progress);
+                if (tracking) changed = true;
+                else finishChange();
+            }
+
+            @Override public void onStartTrackingTouch(SeekBar bar) {
+                tracking = true;
+                changed = false;
+            }
+
+            @Override public void onStopTrackingTouch(SeekBar bar) {
+                tracking = false;
+                if (changed) finishChange();
+            }
+
+            private void finishChange() {
+                audio.saveVolumes();
+                if (soundEffects) audio.play(GameAudio.Effect.BUTTON);
+            }
+        });
+        addContent(slider, 0);
+    }
+
     void dismiss() {
         dialog.dismiss();
     }
@@ -75,6 +133,15 @@ final class GameDialog {
             onConfirm.run();
             dialog.dismiss();
         });
+        show();
+    }
+
+    void showAudioSettings() {
+        addVolumeSlider("背景音乐", false);
+        addVolumeSlider("音效", true);
+        LinearLayout actions = new LinearLayout(activity);
+        addContent(actions, 12);
+        addButton(actions, "完成", true, dialog::dismiss);
         show();
     }
 

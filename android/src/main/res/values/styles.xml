@@ -1,11 +1,17 @@
 <resources>
     <style name="AppTheme" parent="android:style/Theme.Material.NoActionBar">
         <item name="android:fontFamily">sans</item>
-        <item name="android:windowBackground">#11251E</item>
-        <item name="android:statusBarColor">#11251E</item>
-        <item name="android:navigationBarColor">#11251E</item>
-        <item name="android:colorAccent">#B7A16D</item>
+        <item name="android:windowBackground">#102720</item>
+        <item name="android:statusBarColor">#102720</item>
+        <item name="android:navigationBarColor">#102720</item>
+        <item name="android:colorAccent">#EFD184</item>
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowActionModeOverlay">true</item>
+    </style>
+    <style name="VolumeSeekBar" parent="android:style/Widget.Material.SeekBar">
+        <item name="android:maxHeight">20dp</item>
+        <item name="android:paddingStart">0dp</item>
+        <item name="android:paddingEnd">0dp</item>
+        <item name="android:thumb">@null</item>
     </style>
 </resources>
