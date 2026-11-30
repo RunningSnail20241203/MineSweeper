@@ -3,6 +3,9 @@ package com.local.minesweeper;
 import android.app.Activity;
 import android.media.AudioManager;
 import android.os.Bundle;
+import android.widget.FrameLayout;
+
+import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 
 public final class MainActivity extends Activity {
     private GameAudio audio;
@@ -12,8 +15,12 @@ public final class MainActivity extends Activity {
         super.onCreate(state);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         audio = new GameAudio(this);
-        game = new GameView(this, audio);
-        setContentView(game);
+        WoodlandBackdrop woodland = new WoodlandBackdrop(this);
+        game = new GameView(this, audio, woodland);
+        FrameLayout content = new FrameLayout(this);
+        content.addView(woodland, MATCH_PARENT, MATCH_PARENT);
+        content.addView(game, MATCH_PARENT, MATCH_PARENT);
+        setContentView(content);
     }
 
     @Override protected void onResume() {

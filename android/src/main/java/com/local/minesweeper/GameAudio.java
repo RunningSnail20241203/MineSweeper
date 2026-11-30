@@ -71,6 +71,8 @@ final class GameAudio {
                         .build())
                 .build();
         effects.setOnLoadCompleteListener((pool, sample, status) -> loaded.put(sample, status == 0));
+        loadTheme(GamePalette.CLASSIC, R.raw.background_music, R.raw.sfx_button, R.raw.sfx_cell_tap,
+                R.raw.sfx_reveal, R.raw.sfx_flag, R.raw.sfx_mine);
         loadTheme(GamePalette.PINE, R.raw.pine_music, R.raw.pine_button, R.raw.pine_cell_tap,
                 R.raw.pine_reveal, R.raw.pine_flag, R.raw.pine_mine);
     }

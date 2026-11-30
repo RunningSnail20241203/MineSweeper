@@ -2,15 +2,23 @@ package com.local.minesweeper;
 
 final class GamePaletteTest {
     public static void main(String[] args) {
-        GamePalette palette = GamePalette.PINE;
-        if (GamePalette.values().length != 1 || GamePalette.fromId("PINE") != palette
-                || palette.swatch != 0xff496b35 || !palette.label.equals("树林")) {
-            throw new AssertionError("Expected Woodland as the only palette");
+        GamePalette classic = GamePalette.CLASSIC;
+        GamePalette woodland = GamePalette.PINE;
+        if (GamePalette.values().length != 2 || GamePalette.fromId("CLASSIC") != classic
+                || GamePalette.fromId("PINE") != woodland
+                || classic.swatch != 0xff31574a || !classic.label.equals("经典")
+                || woodland.swatch != 0xff496b35 || !woodland.label.equals("树林")) {
+            throw new AssertionError("Expected Classic and Woodland as the two selectable themes");
         }
         for (String previousId : new String[] { null, "unrecognized", "SKY", "SAND", "BLOSSOM", "SNOW" }) {
-            if (GamePalette.fromId(previousId) != palette)
-                throw new AssertionError("Palette ID did not fall back to Woodland: " + previousId);
+            if (GamePalette.fromId(previousId) != classic)
+                throw new AssertionError("Palette ID did not fall back to Classic: " + previousId);
         }
+        for (GamePalette palette : GamePalette.values()) checkColors(palette);
+        System.out.println("Classic and Woodland passed ID, fallback, swatch, brightness and contrast checks.");
+    }
+
+    private static void checkColors(GamePalette palette) {
         for (int fill : new int[] { palette.background, palette.surface, palette.panel, palette.revealed }) {
             if (luminance(fill) > .8) throw new AssertionError(palette + " fill is too bright");
         }
@@ -30,7 +38,6 @@ final class GamePaletteTest {
         for (int digit = 1; digit <= 8; digit++) {
             requireContrast(palette, "number " + digit, palette.numbers[digit], palette.revealed, 3.75);
         }
-        System.out.println("Woodland passed ID, fallback, swatch, brightness and contrast checks.");
     }
 
     private static void requireContrast(GamePalette palette, String role, int foreground, int background,

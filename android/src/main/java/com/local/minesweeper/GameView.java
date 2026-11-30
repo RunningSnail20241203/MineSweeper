@@ -3,6 +3,8 @@ package com.local.minesweeper;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.LinearGradient;
@@ -48,12 +50,13 @@ final class GameView extends View {
     private static final String PALETTE_KEY = "palette";
     private static final String[] NUMBER_TEXT = { "", "1", "2", "3", "4", "5", "6", "7", "8" };
     private static final String[] LEVELS = { "初级", "中级", "高级", "自定义" };
-    private static final int[][] PRESETS = { {9, 9, 10}, {16, 16, 40}, {16, 30, 99} };
+    private static final int[][] PRESETS = { {9, 11, 10}, {14, 17, 40}, {20, 24, 99} };
     private static final int SAVE_VERSION = 1;
     private static final long FLAG_HOLD_MILLIS = 320;
     private static final int REVEAL_ANIMATION_MILLIS = 110;
     private static final int DETAIL_CELL_SIZE = 20;
     private static final int OVERVIEW_CELL_SIZE = 4;
+    private static final int GRASS_ATLAS_COLUMNS = 4;
 
     private final Activity activity;
     private final GameAudio audio;
@@ -61,7 +64,8 @@ final class GameView extends View {
     private final String appName;
     private final SharedPreferences preferences;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private final WoodlandChase woodlandChase = new WoodlandChase();
+    private final Paint texturePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final WoodlandBackdrop woodlandBackdrop;
     private final Path path = new Path();
     private final RectF gameArea = new RectF();
     private final RectF overviewBounds = new RectF();
@@ -91,8 +95,10 @@ final class GameView extends View {
     private float density = 1, viewportLeft, height = 720, unit = 1, zoom = 1, left, top, pinchX, pinchY;
     private long fitAt;
     private float fitFromZoom, fitFromX, fitFromY;
-    private final GamePalette palette;
+    private GamePalette palette;
     private LinearGradient backdrop;
+    private BitmapShader grassShader;
+    private int grassSampleSize;
     private final HomeAccessibility homeAccessibility = new HomeAccessibility();
     private Hit armedHit;
     private int pressed = -1, rebounding = -1;
@@ -100,10 +106,11 @@ final class GameView extends View {
     private boolean dragging, boardGesture, moveArmed;
     private float downX, downY, dragLeft, dragTop;
 
-    GameView(Activity activity, GameAudio audio) {
+    GameView(Activity activity, GameAudio audio, WoodlandBackdrop woodlandBackdrop) {
         super(activity);
         this.activity = activity;
         this.audio = audio;
+        this.woodlandBackdrop = woodlandBackdrop;
         appName = activity.getString(activity.getApplicationInfo().labelRes);
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
@@ -158,14 +165,22 @@ final class GameView extends View {
         height = h / density;
         gameArea.set(20, 149, WIDTH - 20, Math.max(210, height - 114));
         settingsBounds.set(303, 16, 378, 64);
-        backdrop = new LinearGradient(0, 0, WIDTH, height, palette.backdropStart, palette.background,
-                Shader.TileMode.CLAMP);
+        updateBackdrop();
         fitImmediately();
     }
 
-    @Override public void onWindowFocusChanged(boolean focused) {
-        super.onWindowFocusChanged(focused);
-        if (focused && scene == Scene.HOME) invalidate();
+    private void updateBackdrop() {
+        backdrop = new LinearGradient(0, 0, WIDTH, height, palette.backdropStart, palette.background,
+                Shader.TileMode.CLAMP);
+        boolean woodland = palette == GamePalette.PINE;
+        woodlandBackdrop.showWoodland(woodland);
+        if (woodland && grassShader == null) {
+            Bitmap grass = BitmapFactory.decodeResource(getResources(), R.drawable.woodland_grass);
+            if (grass != null) {
+                grassSampleSize = grass.getWidth() / 2;
+                grassShader = new BitmapShader(grassWithFlowers(grass), Shader.TileMode.CLAMP, Shader.TileMode.CLAMP);
+            }
+        }
     }
 
     @Override protected void onDraw(Canvas canvas) {
@@ -204,13 +219,12 @@ final class GameView extends View {
         if (scene == Scene.SPLASH || mixingInput || now < activeUntil || fitAt > 0 ||
                 (scene == Scene.RESULT && now - sceneAt < 1040))
             postInvalidateOnAnimation();
-        else if (scene == Scene.HOME && hasWindowFocus())
-            postDelayed(clockTick, 33);
         else if (scene == Scene.BOARD && started != 0)
             postDelayed(clockTick, 1000 - elapsed(now) % 1000);
     }
 
     private void drawBackdrop(Canvas canvas) {
+        if (palette == GamePalette.PINE && woodlandBackdrop.hasArtwork()) return;
         canvas.drawColor(palette.background);
         paint.setColor(Color.WHITE);
         paint.setShader(backdrop);
@@ -221,7 +235,7 @@ final class GameView extends View {
     private void drawScene(Canvas canvas, Scene page, long now, boolean interactive) {
         switch (page) {
             case SPLASH: drawSplash(canvas, now); break;
-            case HOME: drawHome(canvas, now, interactive); break;
+            case HOME: drawHome(canvas, interactive); break;
             case BOARD: drawBoardScene(canvas, now, interactive); break;
             case RESULT:
                 drawBoardScene(canvas, now, false);
@@ -238,39 +252,60 @@ final class GameView extends View {
         text(canvas, appName, WIDTH / 2, mid + 108, 48, color(palette.text, amount), true, true);
     }
 
-    private float homeCardTop() { return 105 + clamp((height - 500) * .32f, 24, 72); }
-
-    private void drawHome(Canvas canvas, long now, boolean interactive) {
-        float card = homeCardTop();
-        woodlandChase.draw(canvas, WIDTH, card, Math.max(0, now - sceneAt));
-        text(canvas, appName, 28, 50, 36, palette.text, true, false);
+    private void drawHome(Canvas canvas, boolean interactive) {
+        boolean woodland = palette == GamePalette.PINE;
+        float top = clamp((height - 500) * .32f, 24, 72);
+        float card = top + (woodland ? 105 : 117);
+        if (woodland) {
+            text(canvas, appName, 28, 50, 36, palette.text, true, false);
+        } else {
+            halo(canvas, 305, top + 68, 154, color(palette.decor, .13f));
+            drawClassicPattern(canvas, 217, top + 8);
+            text(canvas, appName, 28, top + 72, 44, palette.text, true, false);
+        }
         button(canvas, palette, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                 SETTINGS_LABEL, false, interactive, this::showSettings);
         if (homeAccessibility.focused == SETTINGS_ID)
             outline(canvas, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                     14, palette.text, 2);
 
-        round(canvas, 22, card, 378, card + 165, 24, color(palette.surface, .92f));
-        outline(canvas, 22, card, 378, card + 165, 24, palette.border, 1);
-        text(canvas, "模式", 41, card + 29, 15, palette.muted, true, false);
-        button(canvas, palette, 40, card + 40, 194, card + 82, "经典", !noGuess, interactive, () -> chooseMode(false));
-        button(canvas, palette, 206, card + 40, 360, card + 82, "无猜", noGuess, interactive, () -> chooseMode(true));
-        text(canvas, "难度", 41, card + 106, 15, palette.muted, true, false);
+        float cardBottom = card + (woodland ? 165 : 244);
+        round(canvas, 22, card, 378, cardBottom, 24, woodland ? color(palette.surface, .92f) : palette.surface);
+        outline(canvas, 22, card, 378, cardBottom, 24, palette.border, 1);
+        float modeY = card + (woodland ? 40 : 48);
+        float levelY = card + (woodland ? 116 : 138);
+        float optionHeight = woodland ? 42 : 44;
+        text(canvas, "模式", 41, card + (woodland ? 29 : 35), 15, palette.muted, true, false);
+        button(canvas, palette, 40, modeY, 194, modeY + optionHeight, "经典", !noGuess, interactive, () -> chooseMode(false));
+        button(canvas, palette, 206, modeY, 360, modeY + optionHeight, "无猜", noGuess, interactive, () -> chooseMode(true));
+        text(canvas, "难度", 41, card + (woodland ? 106 : 126), 15, palette.muted, true, false);
         for (int i = 0; i < LEVELS.length; i++) {
             final int index = i;
             float x = 40 + i * 81;
-            button(canvas, palette, x, card + 116, x + 76, card + 158, LEVELS[i], selection == i, interactive,
+            button(canvas, palette, x, levelY, x + 76, levelY + optionHeight, LEVELS[i], selection == i, interactive,
                     () -> selectLevel(index));
         }
         int[] config = configuration();
         text(canvas, config[0] + " × " + config[1] + "   ·   " + config[2] + " 雷",
-                WIDTH / 2, card + 192, 17, palette.text, false, true);
-        button(canvas, palette, 22, card + 214, 378, card + 266, "开始新游戏", true, interactive, this::newFromMenu);
+                WIDTH / 2, card + (woodland ? 192 : 219), 17, palette.text, false, true);
+        button(canvas, palette, 22, card + (woodland ? 214 : 263), 378, card + (woodland ? 266 : 321),
+                "开始新游戏", true, interactive, this::newFromMenu);
         if (field != null) {
-            button(canvas, palette, 22, card + 276, 378, card + 325,
+            button(canvas, palette, 22, card + (woodland ? 276 : 333), 378, card + (woodland ? 325 : 383),
                     field.isOver() ? "查看上局" : "继续上局",
                     false, interactive, this::showBoard);
         }
+    }
+
+    private void drawClassicPattern(Canvas canvas, float x, float y) {
+        for (int row = 0; row < 3; row++) {
+            for (int col = 0; col < 4; col++) {
+                float l = x + col * 38, t = y + row * 38;
+                int tint = (row + col) % 3 == 1 ? palette.decor : palette.border;
+                round(canvas, l, t, l + 33, t + 33, 8, color(tint, .22f));
+            }
+        }
+        flag(canvas, x + 93, y + 53, 41, palette.accent);
     }
 
     private void drawBoardScene(Canvas canvas, long now, boolean interactive) {
@@ -279,8 +314,13 @@ final class GameView extends View {
         text(canvas, (field.noGuess ? "无猜" : "经典") + " · " + LEVELS[field.preset], 25, 74, 14,
                 palette.muted, false, false);
         button(canvas, palette, 303, 24, 378, 64, "菜单", false, interactive, this::showHome);
-        round(canvas, 20, 91, 380, 136, 15, palette.panel);
-        line(canvas, WIDTH / 2, 101, WIDTH / 2, 126, palette.border, 1);
+        if (palette == GamePalette.PINE) {
+            round(canvas, 20, 91, 380, 136, 15, palette.panel);
+            line(canvas, WIDTH / 2, 101, WIDTH / 2, 126, palette.border, 1);
+        } else {
+            round(canvas, 20, 91, 193, 136, 13, palette.panel);
+            round(canvas, 207, 91, 380, 136, 13, palette.panel);
+        }
         metric(canvas, 20, 91, 193, "用时", timeText(elapsed(now)));
         metric(canvas, 207, 91, 380, "剩余雷数", Integer.toString(field.mines - field.flags));
         drawGrid(canvas, now);
@@ -386,6 +426,8 @@ final class GameView extends View {
                 ? field.neighborOffsets(pressed) : null;
         float pressedAmount = .30f + .70f * ease(progress(now - pressedAt, 75));
         float reboundAmount = .65f * (1 - ease(progress(now - releasedAt, 120)));
+        boolean textured = palette == GamePalette.PINE && grassShader != null && cellSize >= 12;
+        if (textured) texturePaint.setShader(grassShader);
         for (int y = firstY; y < endY; y++) {
             for (int x = firstX; x < endX; x++) {
                 int cell = y * field.columns + x;
@@ -422,6 +464,10 @@ final class GameView extends View {
                     paint.setColor(fill);
                     canvas.drawRect(cx - half, cy - half, cx + half, cy + half, paint);
                 } else round(canvas, cx - half, cy - half, cx + half, cy + half, radius, fill);
+                if (textured && !hit) {
+                    float covered = 1 - (mine ? mineAmount : open);
+                    if (covered > 0) drawGrass(canvas, x, y, cx, cy, half, radius, covered * (1 - .5f * sink));
+                }
                 if (cellSize >= 12 && (open < .99f || sink > 0)) {
                     int edge = sink > 0 ? color(palette.accent, .58f * sink) : color(palette.border, .9f * (1 - open));
                     outline(canvas, cx - half, cy - half, cx + half, cy + half, radius, edge, .9f);
@@ -429,12 +475,65 @@ final class GameView extends View {
                 drawCellMark(canvas, cell, cx, cy, cellSize, now, open, mine, hit, mineAmount);
             }
         }
+        if (textured) texturePaint.setShader(null);
         if (explosionAt > 0 && now - explosionAt < 560) {
             int hit = field.exploded;
             float cx = left + (hit % field.columns + .5f) * cellSize;
             float cy = top + (hit / field.columns + .5f) * cellSize;
             sparks(canvas, cx, cy, Math.max(12, Math.min(49, cellSize)), now - explosionAt);
         }
+    }
+
+    private void drawGrass(Canvas canvas, int column, int row, float x, float y, float half, float radius,
+                           float opacity) {
+        float scale = 2 * half / grassSampleSize;
+        int variant = (column * 37 ^ row * 23 ^ column * row * 13) & 15;
+        int sampleX = (variant % GRASS_ATLAS_COLUMNS) * grassSampleSize;
+        int sampleY = (variant / GRASS_ATLAS_COLUMNS) * grassSampleSize;
+        texturePaint.setAlpha(Math.round(224 * opacity));
+        canvas.save();
+        canvas.translate(x - half - sampleX * scale, y - half - sampleY * scale);
+        canvas.scale(scale, scale);
+        float corner = radius / scale;
+        canvas.drawRoundRect(sampleX, sampleY, sampleX + grassSampleSize, sampleY + grassSampleSize,
+                corner, corner, texturePaint);
+        canvas.restore();
+    }
+
+    private Bitmap grassWithFlowers(Bitmap grass) {
+        int atlasSize = GRASS_ATLAS_COLUMNS * grassSampleSize;
+        Bitmap atlas = Bitmap.createBitmap(atlasSize, atlasSize, Bitmap.Config.ARGB_8888);
+        Canvas canvas = new Canvas(atlas);
+        Paint detail = new Paint(Paint.ANTI_ALIAS_FLAG);
+        detail.setShader(new BitmapShader(grass, Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
+        canvas.drawRect(0, 0, atlasSize, atlasSize, detail);
+        detail.setShader(null);
+
+        int[] samples = { 1, 4, 7, 10, 12, 15 };
+        int[] colors = { 0xfff3a2ad, 0xfff9d773, 0xffc9b7f5, 0xfff8eed2, 0xff9dcced, 0xfff1ae89 };
+        for (int i = 0; i < samples.length; i++) {
+            float left = (samples[i] % GRASS_ATLAS_COLUMNS) * grassSampleSize;
+            float top = (samples[i] / GRASS_ATLAS_COLUMNS) * grassSampleSize;
+            float x = left + (i % 2 == 0 ? .26f : .73f) * grassSampleSize;
+            float y = top + (.25f + .21f * (i % 3)) * grassSampleSize;
+            float radius = grassSampleSize * (.046f + .006f * (i % 3));
+            blossom(canvas, detail, x, y, radius, colors[i]);
+            if (i % 3 == 0) blossom(canvas, detail, x + 3 * radius, y + 2.4f * radius, .65f * radius, colors[i]);
+        }
+        return atlas;
+    }
+
+    private static void blossom(Canvas canvas, Paint paint, float x, float y, float radius, int petals) {
+        paint.setColor(0xff31592c);
+        paint.setStrokeWidth(.32f * radius);
+        canvas.drawLine(x, y, x + .4f * radius, y + 2.5f * radius, paint);
+        paint.setColor(petals);
+        canvas.drawCircle(x - .75f * radius, y, .63f * radius, paint);
+        canvas.drawCircle(x + .75f * radius, y, .63f * radius, paint);
+        canvas.drawCircle(x, y - .75f * radius, .63f * radius, paint);
+        canvas.drawCircle(x, y + .75f * radius, .63f * radius, paint);
+        paint.setColor(0xffffdf83);
+        canvas.drawCircle(x, y, .47f * radius, paint);
     }
 
     private void drawCellMark(Canvas canvas, int cell, float x, float y, float size, long now,
@@ -472,7 +571,8 @@ final class GameView extends View {
         float phase = progress(age, 305);
         float enter = ease(phase);
         canvas.drawColor(color(palette.resultShade, .86f * enter));
-        float panelHeight = 414;
+        boolean woodland = palette == GamePalette.PINE;
+        float panelHeight = woodland ? 414 : 464;
         float y = Math.max(26, (height - panelHeight) / 2) + 44 * (1 - enter);
         int layer = canvas.saveLayerAlpha(0, 0, WIDTH, height, (int)(enter * 255));
         round(canvas, 18, y, 382, y + panelHeight, 28, palette.resultPanel);
@@ -488,9 +588,10 @@ final class GameView extends View {
         resultStat(canvas, 146, y + 240, "已翻开", field.opened + "/" + (field.cells.length - field.mines), accent, age - 330);
         resultStat(canvas, 258, y + 240, LEVELS[field.preset], field.columns + "×" + field.rows, accent, age - 420);
         boolean actionsEnabled = interactive && phase == 1;
-        button(canvas, palette, 35, y + 337, 195, y + 388, "再来一局", true, actionsEnabled,
+        button(canvas, palette, 35, y + 337, woodland ? 195 : 365, y + 388, "再来一局", true, actionsEnabled,
                 this::retryBoard);
-        button(canvas, palette, 205, y + 337, 365, y + 388, "查看棋盘", false, actionsEnabled, this::showBoard);
+        button(canvas, palette, woodland ? 205 : 35, y + (woodland ? 337 : 400), 365, y + (woodland ? 388 : 443),
+                "查看棋盘", false, actionsEnabled, this::showBoard);
         canvas.restoreToCount(layer);
     }
 
@@ -549,16 +650,34 @@ final class GameView extends View {
         line(canvas, x - .38f * size, y + .33f * size, x + .12f * size, y + .33f * size, shade, .07f * size);
         path.reset();
         path.moveTo(x - .20f * size, y - .34f * size);
-        path.quadTo(x + .015f * size, y - .45f * size, x + .39f * size, y - .33f * size);
-        path.quadTo(x + .22f * size, y + .10f * size, x - .20f * size, y + .03f * size);
+        if (palette == GamePalette.PINE) {
+            path.quadTo(x + .015f * size, y - .45f * size, x + .39f * size, y - .33f * size);
+            path.quadTo(x + .22f * size, y + .10f * size, x - .20f * size, y + .03f * size);
+        } else {
+            path.lineTo(x + .37f * size, y - .15f * size);
+            path.lineTo(x - .20f * size, y + .035f * size);
+        }
         path.close();
         paint.setColor(shade);
         canvas.drawPath(path, paint);
-        line(canvas, x - .16f * size, y - .10f * size, x + .24f * size, y - .27f * size,
-                color(palette.shadow, .62f * Color.alpha(shade) / 255f), Math.max(.5f, size * .035f));
+        if (palette == GamePalette.PINE) {
+            line(canvas, x - .16f * size, y - .10f * size, x + .24f * size, y - .27f * size,
+                    color(palette.shadow, .62f * Color.alpha(shade) / 255f), Math.max(.5f, size * .035f));
+        }
     }
 
     private void mine(Canvas canvas, float x, float y, float size, int shade) {
+        if (palette == GamePalette.CLASSIC) {
+            circle(canvas, x, y, size * .32f, shade);
+            for (int i = 0; i < 8; i++) {
+                double angle = i * Math.PI / 4;
+                line(canvas, x, y, x + (float)Math.cos(angle) * size * .49f,
+                        y + (float)Math.sin(angle) * size * .49f, shade, size * .09f);
+            }
+            circle(canvas, x - .10f * size, y - .10f * size, size * .06f,
+                    color(palette.highlight, Color.alpha(shade) / 255f));
+            return;
+        }
         paint.setColor(shade);
         canvas.drawOval(x - .37f * size, y - .22f * size, x + .13f * size, y + .33f * size, paint);
         canvas.drawOval(x - .13f * size, y - .22f * size, x + .37f * size, y + .33f * size, paint);
@@ -861,7 +980,17 @@ final class GameView extends View {
     private void showSettings() {
         dismissGameDialog();
         gameDialog = new GameDialog(activity, audio, palette, SETTINGS_LABEL);
-        gameDialog.showAudioSettings();
+        gameDialog.showSettings(this::choosePalette);
+    }
+
+    private void choosePalette(GamePalette choice) {
+        if (choice == palette) return;
+        palette = choice;
+        audio.setPalette(choice);
+        updateBackdrop();
+        overview = null;
+        preferences.edit().putString(PALETTE_KEY, choice.name()).apply();
+        invalidate();
     }
 
     private void newFromMenu() {
@@ -879,7 +1008,8 @@ final class GameView extends View {
     }
 
     private void retryBoard() {
-        startBoard(field.columns, field.rows, field.mines, field.preset, field.noGuess, field.mineRate);
+        int[] config = field.preset == 3 ? new int[] { field.columns, field.rows, field.mines } : PRESETS[field.preset];
+        startBoard(config[0], config[1], config[2], field.preset, field.noGuess, field.mineRate);
     }
 
     private void dismissGameDialog() {
@@ -953,6 +1083,7 @@ final class GameView extends View {
         previous = togglesResult ? null : scene;
         boardFadeIn = false;
         scene = next;
+        woodlandBackdrop.setHomeScene(next == Scene.HOME);
         sceneAt = SystemClock.uptimeMillis();
         mixingInput = !togglesResult;
         setContentDescription(appName + (next == Scene.HOME ? "，选择模式和难度" :
@@ -1059,6 +1190,7 @@ final class GameView extends View {
 
     void resume() {
         running = true;
+        woodlandBackdrop.setRunning(true);
         if (scene == Scene.BOARD && field != null && field.state == Minefield.PLAYING && started == 0)
             started = SystemClock.uptimeMillis();
         invalidate();
@@ -1066,6 +1198,7 @@ final class GameView extends View {
 
     void pause() {
         running = false;
+        woodlandBackdrop.setRunning(false);
         removeCallbacks(clockTick);
         stopPress();
         cancelGeneration();

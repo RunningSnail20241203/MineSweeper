@@ -18,6 +18,8 @@ import android.view.Window;
 import android.view.WindowManager;
 import android.widget.Button;
 import android.widget.LinearLayout;
+import android.widget.RadioButton;
+import android.widget.RadioGroup;
 import android.widget.SeekBar;
 import android.widget.TextView;
 
@@ -25,6 +27,8 @@ import static android.view.ViewGroup.LayoutParams.MATCH_PARENT;
 import static android.view.ViewGroup.LayoutParams.WRAP_CONTENT;
 
 final class GameDialog {
+    interface OnThemeSelected { void select(GamePalette choice); }
+
     static final Typeface MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL);
 
     private final Activity activity;
@@ -67,7 +71,10 @@ final class GameDialog {
         SeekBar slider = new SeekBar(activity, null, 0, R.style.VolumeSeekBar);
         slider.setContentDescription(label);
         slider.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
-        slider.setMinimumHeight(dp(activity, 48));
+        StateListDrawable focusOutline = new StateListDrawable();
+        focusOutline.addState(new int[] {android.R.attr.state_focused},
+                rounded(activity, Color.TRANSPARENT, palette.accent, 5));
+        slider.setBackground(focusOutline);
         GradientDrawable fill = rounded(activity, palette.accent, 0, 4);
         LayerDrawable track = new LayerDrawable(new Drawable[] {
                 rounded(activity, palette.panel, palette.border, 5),
@@ -136,12 +143,51 @@ final class GameDialog {
         show();
     }
 
-    void showAudioSettings() {
+    void showSettings(OnThemeSelected onThemeSelected) {
+        int horizontalInset = dp(activity, 26);
+        panel.setPadding(horizontalInset, panel.getPaddingTop(), horizontalInset, panel.getPaddingBottom());
+        addContent(text(activity, "主题", 15, palette.text, true), 12);
+        RadioGroup themes = new RadioGroup(activity);
+        themes.setOrientation(RadioGroup.HORIZONTAL);
+        themes.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        GamePalette[] choices = GamePalette.values();
+        for (GamePalette choice : choices) {
+            RadioButton option = new RadioButton(activity);
+            option.setId(choice.ordinal() + 1);
+            option.setText(choice.label);
+            option.setTextSize(16);
+            option.setTextColor(palette.text);
+            int swatchSize = Math.max(dp(activity, 48),
+                    (int) Math.ceil(option.getPaint().measureText(choice.label)) + dp(activity, 8));
+            GradientDrawable uncheckedSwatch = rounded(activity, choice.swatch, palette.muted, 2);
+            uncheckedSwatch.setSize(swatchSize, swatchSize);
+            GradientDrawable checkedSwatch = rounded(activity, choice.swatch, 0, 2);
+            checkedSwatch.setSize(swatchSize, swatchSize);
+            checkedSwatch.setStroke(dp(activity, 2), palette.accent);
+            StateListDrawable swatch = new StateListDrawable();
+            swatch.addState(new int[] {android.R.attr.state_checked}, checkedSwatch);
+            swatch.addState(new int[0], uncheckedSwatch);
+
+            option.setButtonDrawable(null);
+            option.setCompoundDrawablesRelativeWithIntrinsicBounds(null, swatch, null, null);
+            option.setCompoundDrawablePadding(dp(activity, 4));
+            option.setGravity(Gravity.CENTER);
+            int verticalPadding = dp(activity, 4);
+            option.setPadding(0, verticalPadding, 0, verticalPadding);
+            option.setSoundEffectsEnabled(false);
+            option.setOnClickListener(view -> audio.play(GameAudio.Effect.BUTTON));
+            themes.addView(option, new RadioGroup.LayoutParams(0, WRAP_CONTENT, 1));
+        }
+        themes.check(palette.ordinal() + 1);
+        addContent(themes, 0);
         addVolumeSlider("背景音乐", false);
         addVolumeSlider("音效", true);
         LinearLayout actions = new LinearLayout(activity);
-        addContent(actions, 12);
-        addButton(actions, "完成", true, dialog::dismiss);
+        addContent(actions, 20);
+        addButton(actions, "完成", true, () -> {
+            onThemeSelected.select(choices[themes.getCheckedRadioButtonId() - 1]);
+            dialog.dismiss();
+        });
         show();
     }
 
