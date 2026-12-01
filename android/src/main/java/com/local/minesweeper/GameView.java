@@ -952,7 +952,29 @@ final class GameView extends View {
     }
 
     private int[] configuration() {
-        return selection == 3 ? new int[] { customWidth, customHeight, customMines } : PRESETS[selection];
+        if (selection == 3) return new int[] { customWidth, customHeight, customMines };
+        int[] preset = PRESETS[selection];
+        if (gameArea.width() <= 14 || gameArea.height() <= 14) return preset;
+        return fitPreset(preset[0] * preset[1], preset[2], gameArea.width() - 14, gameArea.height() - 14);
+    }
+
+    private static int[] fitPreset(int cells, int mines, float width, float height) {
+        int bestColumns = 0, bestRows = 0, bestGap = Integer.MAX_VALUE;
+        float bestUnit = 0;
+        for (int columns = 2; columns * 2 <= cells; columns++) {
+            int rows = Math.max(2, Math.round((float) cells / columns));
+            int gap = Math.abs(columns * rows - cells);
+            float unit = Math.min(width / columns, height / rows);
+            if (unit > bestUnit || (unit == bestUnit && gap < bestGap)) {
+                bestUnit = unit;
+                bestGap = gap;
+                bestColumns = columns;
+                bestRows = rows;
+            }
+        }
+        int actual = bestColumns * bestRows;
+        return new int[] { bestColumns, bestRows,
+                Math.max(1, Math.min(actual - 1, Math.round(mines * (float) actual / cells))) };
     }
 
     static String estimatedDifficulty(int cells, int mines) {
@@ -1008,8 +1030,7 @@ final class GameView extends View {
     }
 
     private void retryBoard() {
-        int[] config = field.preset == 3 ? new int[] { field.columns, field.rows, field.mines } : PRESETS[field.preset];
-        startBoard(config[0], config[1], config[2], field.preset, field.noGuess, field.mineRate);
+        startBoard(field.columns, field.rows, field.mines, field.preset, field.noGuess, field.mineRate);
     }
 
     private void dismissGameDialog() {
