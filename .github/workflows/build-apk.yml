@@ -4,11 +4,15 @@ on:
   push:
     tags:
       - 'v*'
+    branches:
+      - feat1
   workflow_dispatch:
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -48,6 +52,19 @@ jobs:
         with:
           name: app-release
           path: android/app/build/outputs/apk/release/*.apk
+
+      - name: Publish feat1 pre-release
+        if: github.ref == 'refs/heads/feat1'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release delete feat1-latest --yes --cleanup-tag || true
+          gh release create feat1-latest \
+            --target "$GITHUB_SHA" \
+            --prerelease \
+            --title "feat1 最新构建" \
+            --notes "feat1 分支 ${{ github.sha }} 自动构建" \
+            android/app/build/outputs/apk/release/*.apk
 
       - name: Create Release and Upload APK
         if: startsWith(github.ref, 'refs/tags/v')
