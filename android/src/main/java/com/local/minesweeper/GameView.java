@@ -54,6 +54,10 @@ final class GameView extends View {
     private static final int SAVE_VERSION = 1;
     private static final long FLAG_HOLD_MILLIS = 320;
     private static final int REVEAL_ANIMATION_MILLIS = 110;
+    private static final float[] FLAG_GLOW_WIDTHS = { 28, 16, 8, 2.5f };
+    private static final float[] FLAG_GLOW_ALPHAS = { .05f, .10f, .20f, .55f };
+    private static final int FLAG_GLOW_PERIOD_MILLIS = 2400;
+    private static final int FLAG_GLOW_FRAME_MILLIS = 33;
     private static final int DETAIL_CELL_SIZE = 20;
     private static final int OVERVIEW_CELL_SIZE = 4;
     private static final int GRASS_ATLAS_COLUMNS = 4;
@@ -84,7 +88,7 @@ final class GameView extends View {
     private int customMines = Minefield.minesForRate(customWidth, customHeight, customMineRate);
     private boolean noGuess, flagTool, running, mixingInput, boardFadeIn;
     private Minefield field;
-    private long accumulated, started, entranceAt, resultAt, explosionAt, activeUntil, generationVersion;
+    private long accumulated, started, entranceAt, resultAt, explosionAt, activeUntil, generationVersion, toolAt;
     private long[] reveals = new long[0], flags = new long[0];
     private byte[] entryRings = new byte[0];
     private Bitmap overview;
@@ -219,6 +223,8 @@ final class GameView extends View {
         if (scene == Scene.SPLASH || mixingInput || now < activeUntil || fitAt > 0 ||
                 (scene == Scene.RESULT && now - sceneAt < 1040))
             postInvalidateOnAnimation();
+        else if (scene == Scene.BOARD && flagTool && field != null && !field.isOver())
+            postInvalidateDelayed(FLAG_GLOW_FRAME_MILLIS);
         else if (scene == Scene.BOARD && started != 0)
             postDelayed(clockTick, 1000 - elapsed(now) % 1000);
     }
@@ -335,8 +341,8 @@ final class GameView extends View {
             button(canvas, palette, 155, height - 95, 281, height - 43, "插旗", flagTool, interactive,
                     () -> chooseTool(true));
             button(canvas, palette, 291, height - 95, 380, height - 43, "全盘", false, interactive, this::startFit);
-            text(canvas, flagTool ? "点按插旗 · 点数字批量标雷" : "点按翻格 · 长按插旗 · 双指缩放",
-                    WIDTH / 2, height - 20, 13, palette.muted, false, true);
+            text(canvas, flagTool ? "插旗模式 · 点数字批量标雷" : "翻格模式 · 长按插旗 · 双指缩放",
+                    WIDTH / 2, height - 20, 13, flagTool ? palette.accent : palette.muted, flagTool, true);
         }
         if (generation != null || generationNote != null) {
             float by = gameArea.bottom - 47;
@@ -373,7 +379,30 @@ final class GameView extends View {
         if (largeBoard() && (cellSize < OVERVIEW_CELL_SIZE || zoom <= 1)) drawOverview(canvas, cellSize);
         else drawTiles(canvas, now, cellSize);
         canvas.restore();
-        outline(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16, palette.gridBorder, 1);
+        boolean flagMode = flagTool && field != null && !field.isOver() && scene == Scene.BOARD;
+        if (flagMode) drawFlagGlow(canvas, now);
+        outline(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16,
+                flagMode ? color(palette.accent, .55f + .35f * flagGlowAmount(now)) : palette.gridBorder,
+                flagMode ? 1.5f : 1);
+    }
+
+    private void drawFlagGlow(Canvas canvas, long now) {
+        float amount = flagGlowAmount(now);
+        canvas.save();
+        path.reset();
+        path.addRoundRect(gameArea, 16, 16, Path.Direction.CW);
+        canvas.clipPath(path);
+        for (int i = 0; i < FLAG_GLOW_WIDTHS.length; i++)
+            outline(canvas, gameArea.left, gameArea.top, gameArea.right, gameArea.bottom, 16,
+                    color(palette.accent, FLAG_GLOW_ALPHAS[i] * amount), FLAG_GLOW_WIDTHS[i]);
+        canvas.restore();
+    }
+
+    private float flagGlowAmount(long now) {
+        long age = now - toolAt;
+        float fade = ease(progress(age, 180));
+        float breath = .55f + .45f * (float)(0.5 + 0.5 * Math.sin(age * 2 * Math.PI / FLAG_GLOW_PERIOD_MILLIS));
+        return fade * breath;
     }
 
     private void drawOverview(Canvas canvas, float cellSize) {
@@ -899,7 +928,10 @@ final class GameView extends View {
     }
 
     private void chooseTool(boolean flag) {
+        if (flagTool == flag) return;
         flagTool = flag;
+        toolAt = SystemClock.uptimeMillis();
+        activeUntil = Math.max(activeUntil, toolAt + 180);
         invalidate();
     }
 
@@ -952,7 +984,29 @@ final class GameView extends View {
     }
 
     private int[] configuration() {
-        return selection == 3 ? new int[] { customWidth, customHeight, customMines } : PRESETS[selection];
+        if (selection == 3) return new int[] { customWidth, customHeight, customMines };
+        int[] preset = PRESETS[selection];
+        if (gameArea.width() <= 14 || gameArea.height() <= 14) return preset;
+        return fitPreset(preset[0] * preset[1], preset[2], gameArea.width() - 14, gameArea.height() - 14);
+    }
+
+    private static int[] fitPreset(int cells, int mines, float width, float height) {
+        int bestColumns = 0, bestRows = 0, bestGap = Integer.MAX_VALUE;
+        float bestUnit = 0;
+        for (int columns = 2; columns * 2 <= cells; columns++) {
+            int rows = Math.max(2, Math.round((float) cells / columns));
+            int gap = Math.abs(columns * rows - cells);
+            float unit = Math.min(width / columns, height / rows);
+            if (unit > bestUnit || (unit == bestUnit && gap < bestGap)) {
+                bestUnit = unit;
+                bestGap = gap;
+                bestColumns = columns;
+                bestRows = rows;
+            }
+        }
+        int actual = bestColumns * bestRows;
+        return new int[] { bestColumns, bestRows,
+                Math.max(1, Math.min(actual - 1, Math.round(mines * (float) actual / cells))) };
     }
 
     static String estimatedDifficulty(int cells, int mines) {
@@ -1008,8 +1062,7 @@ final class GameView extends View {
     }
 
     private void retryBoard() {
-        int[] config = field.preset == 3 ? new int[] { field.columns, field.rows, field.mines } : PRESETS[field.preset];
-        startBoard(config[0], config[1], config[2], field.preset, field.noGuess, field.mineRate);
+        startBoard(field.columns, field.rows, field.mines, field.preset, field.noGuess, field.mineRate);
     }
 
     private void dismissGameDialog() {
