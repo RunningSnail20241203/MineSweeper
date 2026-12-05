@@ -47,6 +47,23 @@ jobs:
           unset MINESWEEPER_KEYSTORE_BASE64
           ./gradlew --no-daemon assembleRelease
 
+      - name: Rename feat1 APK
+        if: github.ref == 'refs/heads/feat1'
+        shell: bash
+        run: |
+          short_sha=$(git rev-parse --short=7 HEAD)
+          python3 - "$short_sha" <<'PY'
+          import json
+          import sys
+          from pathlib import Path
+
+          release_dir = Path("android/app/build/outputs/apk/release")
+          metadata = json.loads((release_dir / "output-metadata.json").read_text(encoding="utf-8"))
+          (apk,) = metadata["elements"]
+          source = release_dir / apk["outputFile"]
+          source.rename(source.with_name(f"{source.stem}-v{apk['versionName']}-{sys.argv[1]}.apk"))
+          PY
+
       - name: Upload Artifact
         uses: actions/upload-artifact@v4
         with:
