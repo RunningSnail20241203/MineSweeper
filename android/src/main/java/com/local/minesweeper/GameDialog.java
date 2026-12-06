@@ -248,7 +248,7 @@ final class GameDialog {
         return view;
     }
 
-    private static GradientDrawable rounded(Context context, int color, int border, int radius) {
+    static GradientDrawable rounded(Context context, int color, int border, int radius) {
         GradientDrawable drawable = new GradientDrawable();
         drawable.setColor(color);
         drawable.setCornerRadius(dp(context, radius));
