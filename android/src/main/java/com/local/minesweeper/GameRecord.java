@@ -14,8 +14,12 @@ import java.util.zip.InflaterInputStream;
 
 final class GameRecord {
     static final int MAX_RECORDS = 10;
-    private static final int VERSION = 1;
+    private static final int VERSION = 2;
+    private static final int LEGACY_VERSION = 1;
+    private static final long LEGACY_MOVE_DELAY = 240;
+    private static final long MAX_EVENT_TIME = 30L * 24 * 60 * 60 * 1000;
     private static final int MAX_MOVES = 250_000;
+    private static final int MAX_CAMERAS = 20_000;
     private static final int MAX_CODE_BYTES = 4 * 1024 * 1024;
     private static final int MAX_LIST_BYTES = 16 * 1024 * 1024;
 
@@ -23,6 +27,7 @@ final class GameRecord {
     final int columns, rows, mines, preset, mineRate;
     final boolean noGuess;
     final ArrayList<Move> moves = new ArrayList<>();
+    final ArrayList<Camera> cameras = new ArrayList<>();
     long elapsed;
     int state = Minefield.READY;
 
@@ -38,7 +43,7 @@ final class GameRecord {
         this.created = id;
     }
 
-    private GameRecord(DataInputStream in) throws IOException {
+    private GameRecord(DataInputStream in, int version) throws IOException {
         id = in.readLong();
         created = in.readLong();
         seed = in.readLong();
@@ -62,19 +67,61 @@ final class GameRecord {
         for (int i = 0; i < count; i++) {
             int cell = in.readInt();
             boolean flag = in.readBoolean();
+            long time = version > LEGACY_VERSION ? in.readLong() : i * LEGACY_MOVE_DELAY;
             boolean hasNoGuessSeed = in.readBoolean();
             long noGuessSeed = hasNoGuessSeed ? in.readLong() : 0;
-            if (cell < 0 || cell >= cells) throw new IOException("Invalid move cell");
-            moves.add(new Move(flag, cell, noGuessSeed, hasNoGuessSeed));
+            if (cell < 0 || cell >= cells || time < 0 || time > MAX_EVENT_TIME)
+                throw new IOException("Invalid move");
+            moves.add(new Move(flag, cell, time, noGuessSeed, hasNoGuessSeed));
+        }
+        if (version > LEGACY_VERSION) {
+            int countCameras = in.readInt();
+            if (countCameras < 0 || countCameras > MAX_CAMERAS) throw new IOException("Invalid camera count");
+            long previousTime = -1;
+            for (int i = 0; i < countCameras; i++) {
+                long time = in.readLong();
+                float cameraZoom = in.readFloat();
+                float cameraLeft = in.readFloat();
+                float cameraTop = in.readFloat();
+                if (time < previousTime || time > MAX_EVENT_TIME || !validCamera(cameraZoom, cameraLeft, cameraTop))
+                    throw new IOException("Invalid camera sample");
+                previousTime = time;
+                cameras.add(new Camera(time, cameraZoom, cameraLeft, cameraTop));
+            }
         }
     }
 
-    void addMove(boolean flag, int cell) {
-        if (moves.size() < MAX_MOVES) moves.add(new Move(flag, cell));
+    private static boolean validCamera(float cameraZoom, float cameraLeft, float cameraTop) {
+        return !Float.isNaN(cameraZoom) && !Float.isInfinite(cameraZoom) && cameraZoom > 0
+                && !Float.isNaN(cameraLeft) && !Float.isInfinite(cameraLeft)
+                && !Float.isNaN(cameraTop) && !Float.isInfinite(cameraTop);
     }
 
-    void addMove(boolean flag, int cell, long noGuessSeed) {
-        if (moves.size() < MAX_MOVES) moves.add(new Move(flag, cell, noGuessSeed));
+    void addMove(boolean flag, int cell, long time) {
+        if (moves.size() < MAX_MOVES) moves.add(new Move(flag, cell, time));
+    }
+
+    void addMove(boolean flag, int cell, long time, long noGuessSeed) {
+        if (moves.size() < MAX_MOVES) moves.add(new Move(flag, cell, time, noGuessSeed));
+    }
+
+    void addCamera(long time, float cameraZoom, float cameraLeft, float cameraTop) {
+        Camera last = lastCamera();
+        if (last != null && last.time == time) {
+            cameras.set(cameras.size() - 1, new Camera(time, cameraZoom, cameraLeft, cameraTop));
+            return;
+        }
+        if (cameras.size() < MAX_CAMERAS) cameras.add(new Camera(time, cameraZoom, cameraLeft, cameraTop));
+    }
+
+    Camera lastCamera() {
+        return cameras.isEmpty() ? null : cameras.get(cameras.size() - 1);
+    }
+
+    long lastEventTime() {
+        long last = moves.isEmpty() ? 0 : moves.get(moves.size() - 1).time;
+        Camera camera = lastCamera();
+        return camera == null ? last : Math.max(last, camera.time);
     }
 
     boolean matches(Minefield field) {
@@ -145,10 +192,11 @@ final class GameRecord {
         }
         ArrayList<GameRecord> records = new ArrayList<>();
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
-            if (in.readInt() != VERSION) throw new IOException("Unsupported game code");
+            int version = in.readInt();
+            if (version != LEGACY_VERSION && version != VERSION) throw new IOException("Unsupported game code");
             int count = in.readInt();
             if (count < 0 || count > MAX_RECORDS) throw new IOException("Invalid record count");
-            for (int i = 0; i < count; i++) records.add(new GameRecord(in));
+            for (int i = 0; i < count; i++) records.add(new GameRecord(in, version));
             if (in.read() != -1) throw new IOException("Trailing game code data");
         }
         return records;
@@ -170,31 +218,53 @@ final class GameRecord {
         for (Move move : moves) {
             out.writeInt(move.cell);
             out.writeBoolean(move.flag);
+            out.writeLong(move.time);
             out.writeBoolean(move.hasNoGuessSeed);
             if (move.hasNoGuessSeed) out.writeLong(move.noGuessSeed);
+        }
+        out.writeInt(cameras.size());
+        for (Camera camera : cameras) {
+            out.writeLong(camera.time);
+            out.writeFloat(camera.zoom);
+            out.writeFloat(camera.left);
+            out.writeFloat(camera.top);
         }
     }
 
     static final class Move {
         final boolean flag;
         final int cell;
+        final long time; // Milliseconds since the board appeared.
         // Failed no-guess attempts advance the RNG, so the successful seed is stored with the move.
         final long noGuessSeed;
         final boolean hasNoGuessSeed;
 
-        Move(boolean flag, int cell) {
-            this(flag, cell, 0, false);
+        Move(boolean flag, int cell, long time) {
+            this(flag, cell, time, 0, false);
         }
 
-        Move(boolean flag, int cell, long noGuessSeed) {
-            this(flag, cell, noGuessSeed, true);
+        Move(boolean flag, int cell, long time, long noGuessSeed) {
+            this(flag, cell, time, noGuessSeed, true);
         }
 
-        private Move(boolean flag, int cell, long noGuessSeed, boolean hasNoGuessSeed) {
+        private Move(boolean flag, int cell, long time, long noGuessSeed, boolean hasNoGuessSeed) {
             this.flag = flag;
             this.cell = cell;
+            this.time = time;
             this.noGuessSeed = noGuessSeed;
             this.hasNoGuessSeed = hasNoGuessSeed;
+        }
+    }
+
+    static final class Camera {
+        final long time; // Milliseconds since the board appeared.
+        final float zoom, left, top;
+
+        Camera(long time, float zoom, float left, float top) {
+            this.time = time;
+            this.zoom = zoom;
+            this.left = left;
+            this.top = top;
         }
     }
 }

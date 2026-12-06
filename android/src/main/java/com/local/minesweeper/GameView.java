@@ -59,8 +59,8 @@ final class GameView extends View {
     private static final int SAVE_VERSION = 1;
     private static final long FLAG_HOLD_MILLIS = 320;
     private static final int REVEAL_ANIMATION_MILLIS = 110;
-    private static final int PLAYBACK_DELAY_MILLIS = 240;
-    private static final int PLAYBACK_ENTRANCE_DELAY_MILLIS = 520;
+    private static final int PLAYBACK_TAP_MILLIS = 300;
+    private static final int CAMERA_SAMPLE_INTERVAL_MILLIS = 32;
     private static final float[] FLAG_GLOW_WIDTHS = { 28, 16, 8, 2.5f };
     private static final float[] FLAG_GLOW_ALPHAS = { .05f, .10f, .20f, .55f };
     private static final int FLAG_GLOW_PERIOD_MILLIS = 2400;
@@ -102,7 +102,13 @@ final class GameView extends View {
     private GameRecord currentRecord;
     private boolean replaying;
     private ArrayList<GameRecord.Move> playbackMoves;
-    private int playbackIndex;
+    private ArrayList<GameRecord.Camera> playbackCameras;
+    private int playbackIndex, playbackCameraIndex;
+    private long playbackBase, playbackPausedAt, playbackSuspendAt, playbackTapAt;
+    private boolean playbackPaused, playbackCameraMoving, playbackTapFlag;
+    private int playbackTapCell = -1;
+    // Playback timestamps use a clock that starts when the board appears, not the first move.
+    private long lastCameraSampleAt, recordAccumulated, recordStarted, playbackReturnRecordTime;
     private Minefield playbackReturnField;
     private Random playbackReturnRandom;
     private long playbackReturnElapsed;
@@ -180,8 +186,13 @@ final class GameView extends View {
                 pinchX = pointX;
                 pinchY = pointY;
                 constrainPan();
+                recordCamera(false);
                 invalidate();
                 return true;
+            }
+
+            @Override public void onScaleEnd(ScaleGestureDetector event) {
+                recordCamera(true);
             }
         });
         pinch.setQuickScaleEnabled(false);
@@ -224,6 +235,7 @@ final class GameView extends View {
             transition(Scene.RESULT);
         }
         if (fitAt > 0) advanceFit(now);
+        if (replaying) advancePlaybackCamera(now);
         hits.clear();
         canvas.save();
         canvas.translate(viewportLeft, 0);
@@ -249,9 +261,15 @@ final class GameView extends View {
         canvas.restore();
         if (!running) return;
         if (scene == Scene.SPLASH || mixingInput || now < activeUntil || fitAt > 0 ||
+                (replaying && (playbackCameraMoving ||
+                        (playbackTapAt > 0 && now - playbackTapAt < PLAYBACK_TAP_MILLIS))) ||
                 (scene == Scene.RESULT && now - sceneAt < 1040))
             postInvalidateOnAnimation();
-        else if (scene == Scene.BOARD && flagTool && field != null && !field.isOver())
+        else if (nextPlaybackCameraDelay(now) >= 0) {
+            postInvalidateDelayed(nextPlaybackCameraDelay(now));
+            if (scene == Scene.BOARD && started != 0)
+                postDelayed(clockTick, 1000 - elapsed(now) % 1000);
+        } else if (scene == Scene.BOARD && flagTool && field != null && !field.isOver())
             postInvalidateDelayed(FLAG_GLOW_FRAME_MILLIS);
         else if (scene == Scene.BOARD && started != 0)
             postDelayed(clockTick, 1000 - elapsed(now) % 1000);
@@ -363,11 +381,14 @@ final class GameView extends View {
         metric(canvas, 207, 91, 380, "剩余雷数", Integer.toString(field.mines - field.flags));
         drawGrid(canvas, now);
         if (replaying) {
-            button(canvas, palette, 20, height - 95, 380, height - 43, "停止播放", false, interactive,
+            button(canvas, palette, 20, height - 95, 190, height - 43,
+                    playbackPaused ? "继续播放" : "暂停", false, interactive, this::togglePlaybackPause);
+            button(canvas, palette, 200, height - 95, 380, height - 43, "停止播放", false, interactive,
                     this::finishPlayback);
             int total = playbackMoves == null ? 0 : playbackMoves.size();
-            text(canvas, playbackIndex >= total ? "回放结束" : "回放中 · " + playbackIndex + "/" + total,
-                    WIDTH / 2, height - 20, 13, palette.muted, false, true);
+            String status = playbackIndex >= total ? "回放结束"
+                    : (playbackPaused ? "已暂停 · " : "回放中 · ") + playbackIndex + "/" + total;
+            text(canvas, status, WIDTH / 2, height - 20, 13, palette.muted, false, true);
         } else if (field.isOver()) {
             if (resultAt == 0) {
                 button(canvas, palette, 20, height - 94, 380, height - 43, "查看结算", true, interactive,
@@ -419,7 +440,7 @@ final class GameView extends View {
         path.addRoundRect(gameArea, 16, 16, Path.Direction.CW);
         canvas.clipPath(path);
         float cellSize = unit * zoom;
-        if (largeBoard() && (cellSize < OVERVIEW_CELL_SIZE || zoom <= 1)) drawOverview(canvas, cellSize);
+        if (largeBoard() && (cellSize < OVERVIEW_CELL_SIZE || zoom <= 1)) drawOverview(canvas, now, cellSize);
         else drawTiles(canvas, now, cellSize);
         canvas.restore();
         boolean flagMode = flagTool && field != null && !field.isOver() && scene == Scene.BOARD;
@@ -448,7 +469,7 @@ final class GameView extends View {
         return fade * breath;
     }
 
-    private void drawOverview(Canvas canvas, float cellSize) {
+    private void drawOverview(Canvas canvas, long now, float cellSize) {
         if (overview == null) {
             overview = Bitmap.createBitmap(field.columns, field.rows, Bitmap.Config.ARGB_8888);
             overviewRow = new int[field.columns];
@@ -457,6 +478,18 @@ final class GameView extends View {
         }
         overviewBounds.set(left, top, left + field.columns * cellSize, top + field.rows * cellSize);
         canvas.drawBitmap(overview, null, overviewBounds, null);
+        if (replaying && playbackTapCell >= 0 && playbackTapAt > 0) {
+            float age = now - playbackTapAt;
+            if (age >= 0 && age < PLAYBACK_TAP_MILLIS) {
+                float phase = ease(progress(age, PLAYBACK_TAP_MILLIS));
+                float fade = 1 - progress(age, PLAYBACK_TAP_MILLIS);
+                float x = left + (playbackTapCell % field.columns + .5f) * cellSize;
+                float y = top + (playbackTapCell / field.columns + .5f) * cellSize;
+                float radius = Math.max(6, cellSize) * (.7f + 1.3f * phase);
+                if (playbackTapFlag) circle(canvas, x, y, radius * .8f, color(palette.accent, .34f * fade));
+                else ring(canvas, x, y, radius, color(palette.accent, .60f * fade), 2);
+            }
+        }
     }
 
     private int overviewColor(int cell) {
@@ -545,6 +578,20 @@ final class GameView extends View {
                     outline(canvas, cx - half, cy - half, cx + half, cy + half, radius, edge, .9f);
                 }
                 drawCellMark(canvas, cell, cx, cy, cellSize, now, open, mine, hit, mineAmount);
+                if (replaying && cell == playbackTapCell && playbackTapAt > 0) {
+                    float age = now - playbackTapAt;
+                    if (age >= 0 && age < PLAYBACK_TAP_MILLIS) {
+                        float phase = ease(progress(age, PLAYBACK_TAP_MILLIS));
+                        float fade = 1 - progress(age, PLAYBACK_TAP_MILLIS);
+                        if (playbackTapFlag) {
+                            circle(canvas, cx, cy, tile * (.18f + .22f * phase),
+                                    color(palette.accent, .34f * fade));
+                        } else {
+                            ring(canvas, cx, cy, tile * (.16f + .40f * phase),
+                                    color(palette.accent, .60f * fade), Math.max(1, cellSize * .045f));
+                        }
+                    }
+                }
             }
         }
         if (textured) texturePaint.setShader(null);
@@ -832,7 +879,7 @@ final class GameView extends View {
             downX = x;
             downY = y;
             armedHit = hitAt(x, y);
-            boardGesture = scene == Scene.BOARD && armedHit == null && gameArea.contains(x, y);
+            boardGesture = scene == Scene.BOARD && !replaying && armedHit == null && gameArea.contains(x, y);
             dragging = false;
             if (boardGesture) {
                 fitAt = 0;
@@ -880,6 +927,7 @@ final class GameView extends View {
                 left = dragLeft + dx;
                 top = dragTop + dy;
                 constrainPan();
+                recordCamera(false);
             }
             invalidate();
             return true;
@@ -892,6 +940,7 @@ final class GameView extends View {
             armedHit = null;
             boolean stationary = !dragging && !outsideTapSlop(x, y);
             stopPress();
+            if (boardGesture) recordCamera(true);
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
                 performClick();
@@ -905,6 +954,7 @@ final class GameView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL) {
+            if (boardGesture) recordCamera(true);
             boardGesture = false;
             armedHit = null;
             stopPress();
@@ -1003,6 +1053,7 @@ final class GameView extends View {
     private float fitTop() { return gameArea.centerY() - unit * field.rows / 2; }
 
     private void startFit() {
+        recordCameraSample();
         fitAt = SystemClock.uptimeMillis();
         fitFromZoom = zoom;
         fitFromX = left;
@@ -1015,12 +1066,36 @@ final class GameView extends View {
         zoom = fitFromZoom + (1 - fitFromZoom) * t;
         left = fitFromX + (fitLeft() - fitFromX) * t;
         top = fitFromY + (fitTop() - fitFromY) * t;
-        if (t >= 1) fitAt = 0;
+        if (t >= 1) {
+            fitAt = 0;
+            recordCameraSample();
+        }
     }
 
     private void constrainPan() {
         left = clamp(left, gameArea.left + 18 - unit * zoom * field.columns, gameArea.right - 18);
         top = clamp(top, gameArea.top + 18 - unit * zoom * field.rows, gameArea.bottom - 18);
+    }
+
+    private void recordCamera(boolean force) {
+        if (!canRecordCamera()) return;
+        long now = SystemClock.uptimeMillis();
+        if (!force && now - lastCameraSampleAt < CAMERA_SAMPLE_INTERVAL_MILLIS) return;
+        GameRecord.Camera last = currentRecord.lastCamera();
+        if (last != null && Math.abs(last.zoom - zoom) < .001f && Math.abs(last.left - left) < .5f
+                && Math.abs(last.top - top) < .5f) return;
+        recordCameraSample();
+    }
+
+    private void recordCameraSample() {
+        if (!canRecordCamera()) return;
+        lastCameraSampleAt = SystemClock.uptimeMillis();
+        currentRecord.addCamera(recordTime(lastCameraSampleAt), zoom, left, top);
+    }
+
+    private boolean canRecordCamera() {
+        return !replaying && field != null && !field.isOver() && scene == Scene.BOARD
+                && currentRecord != null && currentRecord.matches(field);
     }
 
     private void selectLevel(int level) {
@@ -1149,10 +1224,8 @@ final class GameView extends View {
 
     private void retryBoard() {
         if (replaying) {
-            removeCallbacks(playbackStep);
             cancelGeneration();
-            replaying = false;
-            playbackMoves = null;
+            resetPlaybackState();
             playbackReturnField = null;
             playbackReturnRandom = null;
         }
@@ -1169,6 +1242,8 @@ final class GameView extends View {
         playbackReturnNoGuess = noGuess;
         playbackReturnFlagTool = flagTool;
         long now = SystemClock.uptimeMillis();
+        playbackReturnRecordTime = recordTime(now);
+        pauseRecordClock(now);
         playbackReturnElapsed = elapsed(now);
         pauseClock();
         cancelGeneration();
@@ -1183,20 +1258,27 @@ final class GameView extends View {
         entranceAt = largeBoard() ? 0 : SystemClock.uptimeMillis();
         activeUntil = entranceAt == 0 ? 0 : entranceAt + 535;
         playbackMoves = record.moves;
+        playbackCameras = record.cameras;
         playbackIndex = 0;
+        playbackCameraIndex = 0;
+        playbackCameraMoving = false;
+        playbackPaused = false;
+        playbackPausedAt = playbackSuspendAt = 0;
+        playbackTapCell = -1;
+        playbackTapAt = 0;
+        lastCameraSampleAt = 0;
+        long playbackStart = SystemClock.uptimeMillis();
         transition(Scene.BOARD);
         invalidate();
-        schedulePlayback(PLAYBACK_ENTRANCE_DELAY_MILLIS);
+        playbackBase = playbackStart;
+        scheduleNextPlayback();
     }
 
     private void finishPlayback() {
         if (!replaying) return;
-        removeCallbacks(playbackStep);
         cancelGeneration();
         stopPress();
-        replaying = false;
-        playbackMoves = null;
-        playbackIndex = 0;
+        resetPlaybackState();
         selection = playbackReturnSelection;
         noGuess = playbackReturnNoGuess;
         flagTool = playbackReturnFlagTool;
@@ -1207,13 +1289,30 @@ final class GameView extends View {
         if (field != null) {
             accumulated = playbackReturnElapsed;
             started = 0;
+            recordAccumulated = playbackReturnRecordTime;
+            recordStarted = 0;
             prepareBoard();
         } else {
             accumulated = 0;
             started = 0;
+            recordAccumulated = recordStarted = 0;
         }
         transition(Scene.HOME);
         save();
+    }
+
+    private void resetPlaybackState() {
+        removeCallbacks(playbackStep);
+        replaying = false;
+        playbackMoves = null;
+        playbackCameras = null;
+        playbackIndex = 0;
+        playbackCameraIndex = 0;
+        playbackCameraMoving = false;
+        playbackPaused = false;
+        playbackBase = playbackPausedAt = playbackSuspendAt = 0;
+        playbackTapCell = -1;
+        playbackTapAt = 0;
     }
 
     private void schedulePlayback(long delay) {
@@ -1221,8 +1320,83 @@ final class GameView extends View {
         postDelayed(playbackStep, delay);
     }
 
+    private void scheduleNextPlayback() {
+        if (!replaying || playbackPaused || playbackMoves == null) return;
+        long target = playbackBase + (playbackIndex < playbackMoves.size()
+                ? playbackMoves.get(playbackIndex).time : 0);
+        schedulePlayback(Math.max(0, target - SystemClock.uptimeMillis()));
+    }
+
+    private void togglePlaybackPause() {
+        if (!replaying) return;
+        long now = SystemClock.uptimeMillis();
+        if (playbackPaused) {
+            playbackPaused = false;
+            playbackBase = now - (playbackPausedAt - playbackBase);
+            playbackPausedAt = 0;
+            if (field != null && field.state == Minefield.PLAYING && started == 0) started = now;
+            scheduleNextPlayback();
+        } else {
+            playbackPaused = true;
+            playbackPausedAt = now;
+            removeCallbacks(playbackStep);
+            cancelGeneration();
+            pauseClock();
+            audio.stopReveal();
+        }
+        invalidate();
+    }
+
+    private long playbackTime(long now) {
+        return playbackPaused ? playbackPausedAt - playbackBase : now - playbackBase;
+    }
+
+    private void advancePlaybackCamera(long now) {
+        playbackCameraMoving = false;
+        if (playbackCameras == null || playbackCameras.isEmpty()) return;
+        long time = playbackTime(now);
+        GameRecord.Camera first = playbackCameras.get(0);
+        if (time < first.time) return;
+        while (playbackCameraIndex + 1 < playbackCameras.size()
+                && playbackCameras.get(playbackCameraIndex + 1).time <= time) playbackCameraIndex++;
+        GameRecord.Camera from = playbackCameras.get(playbackCameraIndex);
+        if (playbackCameraIndex + 1 >= playbackCameras.size()) {
+            applyPlaybackCamera(from);
+            return;
+        }
+        GameRecord.Camera to = playbackCameras.get(playbackCameraIndex + 1);
+        float ratio = to.time == from.time ? 1 : clamp((time - from.time) / (float)(to.time - from.time), 0, 1);
+        zoom = from.zoom + (to.zoom - from.zoom) * ratio;
+        left = from.left + (to.left - from.left) * ratio;
+        top = from.top + (to.top - from.top) * ratio;
+        playbackCameraMoving = ratio < 1 && !playbackPaused;
+    }
+
+    private void applyPlaybackCamera(GameRecord.Camera camera) {
+        zoom = camera.zoom;
+        left = camera.left;
+        top = camera.top;
+    }
+
+    private long nextPlaybackCameraDelay(long now) {
+        if (!replaying || playbackPaused || playbackCameras == null) return -1;
+        long time = playbackTime(now);
+        for (int i = playbackCameraIndex; i < playbackCameras.size(); i++) {
+            long sample = playbackCameras.get(i).time;
+            if (sample > time) return Math.max(0, playbackBase + sample - now);
+        }
+        return -1;
+    }
+
+    private void markPlaybackTap(int cell, boolean flag) {
+        playbackTapCell = cell;
+        playbackTapFlag = flag;
+        playbackTapAt = SystemClock.uptimeMillis();
+        activeUntil = Math.max(activeUntil, playbackTapAt + PLAYBACK_TAP_MILLIS);
+    }
+
     private void advancePlayback() {
-        if (!replaying || scene != Scene.BOARD || field == null || playbackMoves == null) return;
+        if (!replaying || playbackPaused || scene != Scene.BOARD || field == null || playbackMoves == null) return;
         if (field.isOver() || playbackIndex >= playbackMoves.size()) {
             generationNote = "回放结束";
             invalidate();
@@ -1237,6 +1411,7 @@ final class GameView extends View {
         boolean async = !move.flag && field.noGuess && field.state == Minefield.READY
                 && field.canReveal(move.cell);
         if (async) {
+            markPlaybackTap(move.cell, move.flag);
             if (move.hasNoGuessSeed) generate(move.cell, move.noGuessSeed);
             else applyMove(move.cell, move.flag, null);
             return;
@@ -1246,13 +1421,14 @@ final class GameView extends View {
             invalidate();
             return;
         }
+        markPlaybackTap(move.cell, move.flag);
         playbackIndex++;
         if (field.isOver()) {
             generationNote = null;
             invalidate();
             return;
         }
-        schedulePlayback(PLAYBACK_DELAY_MILLIS);
+        scheduleNextPlayback();
     }
 
     private void dismissGameDialog() {
@@ -1272,6 +1448,7 @@ final class GameView extends View {
         field = new Minefield(columns, rows, mines, preset, verified, mineRate);
         prepareBoard();
         accumulated = started = 0;
+        startRecordClock(SystemClock.uptimeMillis());
         flagTool = false;
         entranceAt = largeBoard() ? 0 : SystemClock.uptimeMillis();
         activeUntil = entranceAt == 0 ? 0 : entranceAt + 535;
@@ -1302,6 +1479,8 @@ final class GameView extends View {
         for (GameRecord record : records) {
             if (record.id == id && record.matches(field)) {
                 currentRecord = record;
+                recordAccumulated = record.lastEventTime();
+                recordStarted = 0;
                 if (field.state == Minefield.READY) random = new Random(record.seed);
                 return;
             }
@@ -1362,6 +1541,8 @@ final class GameView extends View {
         woodlandBackdrop.setHomeScene(next == Scene.HOME);
         sceneAt = SystemClock.uptimeMillis();
         mixingInput = !togglesResult;
+        if (next == Scene.BOARD && !replaying && field != null && !field.isOver()) resumeRecordClock(sceneAt);
+        else pauseRecordClock(sceneAt);
         setContentDescription(appName + (next == Scene.HOME ? "，选择模式和难度" :
                 next == Scene.RESULT ? "结算" : "棋盘"));
         invalidate();
@@ -1407,8 +1588,9 @@ final class GameView extends View {
             }
         }
         if (!replaying && currentRecord != null && currentRecord.matches(field)) {
-            if (hasNoGuessSeed) currentRecord.addMove(flag, cell, noGuessSeed);
-            else currentRecord.addMove(flag, cell);
+            long time = recordTime(now);
+            if (hasNoGuessSeed) currentRecord.addMove(flag, cell, time, noGuessSeed);
+            else currentRecord.addMove(flag, cell, time);
         }
         updateOverview();
         changed.clear();
@@ -1455,7 +1637,7 @@ final class GameView extends View {
                     if (replaying) {
                         playbackIndex++;
                         if (field.isOver()) generationNote = null;
-                        else schedulePlayback(PLAYBACK_DELAY_MILLIS);
+                        else scheduleNextPlayback();
                     }
                 } else if (replaying) {
                     generationNote = "回放中断";
@@ -1491,9 +1673,17 @@ final class GameView extends View {
     void resume() {
         running = true;
         woodlandBackdrop.setRunning(true);
-        if (scene == Scene.BOARD && field != null && field.state == Minefield.PLAYING && started == 0)
-            started = SystemClock.uptimeMillis();
-        if (replaying) schedulePlayback(PLAYBACK_DELAY_MILLIS);
+        long now = SystemClock.uptimeMillis();
+        if (scene == Scene.BOARD && field != null && field.state == Minefield.PLAYING && started == 0
+                && (!replaying || !playbackPaused)) started = now;
+        if (scene == Scene.BOARD && !replaying && field != null && !field.isOver()) resumeRecordClock(now);
+        if (replaying && !playbackPaused) {
+            if (playbackSuspendAt > 0) {
+                playbackBase += now - playbackSuspendAt;
+                playbackSuspendAt = 0;
+            }
+            scheduleNextPlayback();
+        }
         invalidate();
     }
 
@@ -1502,6 +1692,9 @@ final class GameView extends View {
         woodlandBackdrop.setRunning(false);
         removeCallbacks(clockTick);
         removeCallbacks(playbackStep);
+        long now = SystemClock.uptimeMillis();
+        if (replaying && !playbackPaused && playbackSuspendAt == 0) playbackSuspendAt = now;
+        pauseRecordClock(now);
         stopPress();
         cancelGeneration();
         pauseClock();
@@ -1520,6 +1713,25 @@ final class GameView extends View {
         if (started == 0) return;
         accumulated = elapsed(SystemClock.uptimeMillis());
         started = 0;
+    }
+
+    private long recordTime(long now) {
+        return recordAccumulated + (recordStarted == 0 ? 0 : now - recordStarted);
+    }
+
+    private void startRecordClock(long now) {
+        recordAccumulated = 0;
+        recordStarted = now;
+    }
+
+    private void resumeRecordClock(long now) {
+        if (recordStarted == 0) recordStarted = now;
+    }
+
+    private void pauseRecordClock(long now) {
+        if (recordStarted == 0) return;
+        recordAccumulated = recordTime(now);
+        recordStarted = 0;
     }
 
     private static String timeText(long milliseconds) {
