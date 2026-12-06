@@ -14,10 +14,17 @@ import java.util.zip.InflaterInputStream;
 
 final class GameRecord {
     static final int MAX_RECORDS = 10;
-    private static final int VERSION = 2;
+    private static final int VERSION = 3;
     private static final int LEGACY_VERSION = 1;
     private static final long LEGACY_MOVE_DELAY = 240;
     private static final long MAX_EVENT_TIME = 30L * 24 * 60 * 60 * 1000;
+    private static final int TIME_UNIT_MILLIS = 32;
+    private static final long MAX_TIME_UNITS = MAX_EVENT_TIME / TIME_UNIT_MILLIS;
+    private static final int CAMERA_KEEP_MILLIS = 128;
+    // 回放对超过 300ms 的相机间隔不插值，生成码时保留停顿前的最后一个采样。
+    private static final long CAMERA_IDLE_MILLIS = 300;
+    private static final int CAMERA_ZOOM_SCALE = 1024;
+    private static final int CAMERA_POSITION_SCALE = 4;
     private static final int MAX_MOVES = 250_000;
     private static final int MAX_CAMERAS = 20_000;
     private static final int MAX_CODE_BYTES = 4 * 1024 * 1024;
@@ -44,24 +51,44 @@ final class GameRecord {
     }
 
     private GameRecord(DataInputStream in, int version) throws IOException {
-        id = in.readLong();
-        created = in.readLong();
-        seed = in.readLong();
-        columns = in.readInt();
-        rows = in.readInt();
-        mines = in.readInt();
-        preset = in.readInt();
-        mineRate = in.readInt();
-        noGuess = in.readBoolean();
-        elapsed = in.readLong();
-        state = in.readInt();
+        if (version == VERSION) {
+            id = in.readLong();
+            created = id;
+            seed = in.readLong();
+            columns = readVarInt(in);
+            rows = readVarInt(in);
+            mines = readVarInt(in);
+            preset = in.readUnsignedByte();
+            mineRate = in.readUnsignedByte();
+            noGuess = (in.readUnsignedByte() & 1) != 0;
+            elapsed = readVarLong(in);
+            state = in.readUnsignedByte();
+        } else {
+            id = in.readLong();
+            created = in.readLong();
+            seed = in.readLong();
+            columns = in.readInt();
+            rows = in.readInt();
+            mines = in.readInt();
+            preset = in.readInt();
+            mineRate = in.readInt();
+            noGuess = in.readBoolean();
+            elapsed = in.readLong();
+            state = in.readInt();
+        }
         int min = preset == 3 ? Minefield.MIN_CUSTOM_SIZE : 5;
         int max = preset == 3 ? Minefield.MAX_CUSTOM_SIZE : 100;
-        int cells = columns * rows;
         if (preset < 0 || preset > 3 || columns < min || columns > max || rows < min || rows > max
-                || mines < 1 || mines >= cells || mineRate < 0 || mineRate > 99
-                || elapsed < 0 || state < Minefield.READY || state > Minefield.LOST)
+                || mineRate < 0 || mineRate > 99 || elapsed < 0
+                || state < Minefield.READY || state > Minefield.LOST)
             throw new IOException("Invalid game record");
+        int cells = columns * rows;
+        if (mines < 1 || mines >= cells) throw new IOException("Invalid game record");
+        if (version == VERSION) readCompactBody(in, cells);
+        else readLegacyBody(in, version, cells);
+    }
+
+    private void readLegacyBody(DataInputStream in, int version, int cells) throws IOException {
         int count = in.readInt();
         if (count < 0 || count > MAX_MOVES) throw new IOException("Invalid move count");
         for (int i = 0; i < count; i++) {
@@ -88,6 +115,38 @@ final class GameRecord {
                 previousTime = time;
                 cameras.add(new Camera(time, cameraZoom, cameraLeft, cameraTop));
             }
+        }
+    }
+
+    private void readCompactBody(DataInputStream in, int cells) throws IOException {
+        int count = readVarInt(in);
+        if (count < 0 || count > MAX_MOVES) throw new IOException("Invalid move count");
+        long cell = 0;
+        long timeUnits = 0;
+        for (int i = 0; i < count; i++) {
+            cell += unzigzag(readVarInt(in));
+            int flags = in.readUnsignedByte();
+            timeUnits += unzigzag(readVarInt(in));
+            if ((flags & ~3) != 0 || cell < 0 || cell >= cells || timeUnits < 0 || timeUnits > MAX_TIME_UNITS)
+                throw new IOException("Invalid move");
+            boolean hasNoGuessSeed = (flags & 2) != 0;
+            long noGuessSeed = hasNoGuessSeed ? in.readLong() : 0;
+            moves.add(new Move((flags & 1) != 0, (int) cell, timeUnits * TIME_UNIT_MILLIS, noGuessSeed,
+                    hasNoGuessSeed));
+        }
+        int countCameras = readVarInt(in);
+        if (countCameras < 0 || countCameras > MAX_CAMERAS) throw new IOException("Invalid camera count");
+        long cameraUnits = 0, zoom = 0, left = 0, top = 0;
+        for (int i = 0; i < countCameras; i++) {
+            cameraUnits += readVarInt(in);
+            zoom += unzigzag(readVarInt(in));
+            left += unzigzag(readVarInt(in));
+            top += unzigzag(readVarInt(in));
+            if (cameraUnits < 0 || cameraUnits > MAX_TIME_UNITS || zoom <= 0 || zoom > 4_000_000
+                    || left < -8_000_000 || left > 8_000_000 || top < -8_000_000 || top > 8_000_000)
+                throw new IOException("Invalid camera sample");
+            cameras.add(new Camera(cameraUnits * TIME_UNIT_MILLIS, zoom / (float) CAMERA_ZOOM_SCALE,
+                    left / (float) CAMERA_POSITION_SCALE, top / (float) CAMERA_POSITION_SCALE));
         }
     }
 
@@ -219,7 +278,7 @@ final class GameRecord {
         ArrayList<GameRecord> records = new ArrayList<>();
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
             int version = in.readInt();
-            if (version != LEGACY_VERSION && version != VERSION) throw new IOException("Unsupported game code");
+            if (version < LEGACY_VERSION || version > VERSION) throw new IOException("Unsupported game code");
             int count = in.readInt();
             if (count < 0 || count > MAX_RECORDS) throw new IOException("Invalid record count");
             for (int i = 0; i < count; i++) records.add(new GameRecord(in, version));
@@ -230,31 +289,107 @@ final class GameRecord {
 
     private void write(DataOutputStream out) throws IOException {
         out.writeLong(id);
-        out.writeLong(created);
         out.writeLong(seed);
-        out.writeInt(columns);
-        out.writeInt(rows);
-        out.writeInt(mines);
-        out.writeInt(preset);
-        out.writeInt(mineRate);
-        out.writeBoolean(noGuess);
-        out.writeLong(elapsed);
-        out.writeInt(state);
-        out.writeInt(moves.size());
+        writeVarInt(out, columns);
+        writeVarInt(out, rows);
+        writeVarInt(out, mines);
+        out.writeByte(preset);
+        out.writeByte(mineRate);
+        out.writeByte(noGuess ? 1 : 0);
+        writeVarLong(out, elapsed);
+        out.writeByte(state);
+        writeVarInt(out, moves.size());
+        int previousCell = 0;
+        long previousUnits = 0;
         for (Move move : moves) {
-            out.writeInt(move.cell);
-            out.writeBoolean(move.flag);
-            out.writeLong(move.time);
-            out.writeBoolean(move.hasNoGuessSeed);
+            writeVarInt(out, zigzag(move.cell - previousCell));
+            previousCell = move.cell;
+            out.writeByte((move.flag ? 1 : 0) | (move.hasNoGuessSeed ? 2 : 0));
+            long units = Math.round(move.time / (double) TIME_UNIT_MILLIS);
+            writeVarInt(out, zigzag((int)(units - previousUnits)));
+            previousUnits = units;
             if (move.hasNoGuessSeed) out.writeLong(move.noGuessSeed);
         }
-        out.writeInt(cameras.size());
-        for (Camera camera : cameras) {
-            out.writeLong(camera.time);
-            out.writeFloat(camera.zoom);
-            out.writeFloat(camera.left);
-            out.writeFloat(camera.top);
+        ArrayList<Camera> sampled = sampledCameras();
+        writeVarInt(out, sampled.size());
+        long previousCameraUnits = 0;
+        int previousZoom = 0, previousLeft = 0, previousTop = 0;
+        for (Camera camera : sampled) {
+            long units = Math.round(camera.time / (double) TIME_UNIT_MILLIS);
+            writeVarInt(out, (int)(units - previousCameraUnits));
+            previousCameraUnits = units;
+            int zoom = Math.round(camera.zoom * CAMERA_ZOOM_SCALE);
+            int left = Math.round(camera.left * CAMERA_POSITION_SCALE);
+            int top = Math.round(camera.top * CAMERA_POSITION_SCALE);
+            writeVarInt(out, zigzag(zoom - previousZoom));
+            writeVarInt(out, zigzag(left - previousLeft));
+            writeVarInt(out, zigzag(top - previousTop));
+            previousZoom = zoom;
+            previousLeft = left;
+            previousTop = top;
         }
+    }
+
+    // 回放对 300ms 以内的相机间隔做线性插值，所以码里每 128ms 保留一个采样，
+    // 并保留停顿前的最后一个采样，避免回放停在拖动中途的样子。
+    private ArrayList<Camera> sampledCameras() {
+        if (cameras.size() <= 1) return cameras;
+        ArrayList<Camera> sampled = new ArrayList<>();
+        for (int i = 0; i < cameras.size(); i++) {
+            Camera camera = cameras.get(i);
+            boolean idle = i + 1 == cameras.size()
+                    || cameras.get(i + 1).time - camera.time > CAMERA_IDLE_MILLIS;
+            boolean spaced = sampled.isEmpty()
+                    || camera.time - sampled.get(sampled.size() - 1).time >= CAMERA_KEEP_MILLIS;
+            if (idle || spaced) sampled.add(camera);
+        }
+        return sampled;
+    }
+
+    private static void writeVarInt(DataOutputStream out, int value) throws IOException {
+        while ((value & ~0x7F) != 0) {
+            out.writeByte((value & 0x7F) | 0x80);
+            value >>>= 7;
+        }
+        out.writeByte(value);
+    }
+
+    private static int readVarInt(DataInputStream in) throws IOException {
+        int value = 0;
+        for (int shift = 0; shift <= 28; shift += 7) {
+            int bits = in.readUnsignedByte();
+            if (shift == 28 && (bits & 0x70) != 0) throw new IOException("Invalid game code");
+            value |= (bits & 0x7F) << shift;
+            if ((bits & 0x80) == 0) return value;
+        }
+        throw new IOException("Invalid game code");
+    }
+
+    private static void writeVarLong(DataOutputStream out, long value) throws IOException {
+        while ((value & ~0x7FL) != 0) {
+            out.writeByte((int)(value & 0x7F) | 0x80);
+            value >>>= 7;
+        }
+        out.writeByte((int) value);
+    }
+
+    private static long readVarLong(DataInputStream in) throws IOException {
+        long value = 0;
+        for (int shift = 0; shift < 64; shift += 7) {
+            int bits = in.readUnsignedByte();
+            if (shift == 63 && (bits & 0x7E) != 0) throw new IOException("Invalid game code");
+            value |= (long)(bits & 0x7F) << shift;
+            if ((bits & 0x80) == 0) return value;
+        }
+        throw new IOException("Invalid game code");
+    }
+
+    private static int zigzag(int value) {
+        return (value << 1) ^ (value >> 31);
+    }
+
+    private static int unzigzag(int value) {
+        return (value >>> 1) ^ -(value & 1);
     }
 
     static final class Move {
