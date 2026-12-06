@@ -142,15 +142,41 @@ final class GameRecord {
     static GameRecord decodeCode(String text) throws IOException {
         if (text == null) throw new IOException("Missing game code");
         if (text.length() > (long) MAX_CODE_BYTES * 2 + 8) throw new IOException("Game code is too large");
-        StringBuilder compact = new StringBuilder(text.length());
-        for (int i = 0; i < text.length(); i++) {
-            char value = text.charAt(i);
-            if (!Character.isWhitespace(value)) compact.append(value);
-        }
+        String compact = longestBase64(text);
         if (compact.length() == 0) throw new IOException("Missing game code");
-        ArrayList<GameRecord> records = decode(compact.toString(), MAX_CODE_BYTES);
+        ArrayList<GameRecord> records = decode(compact, MAX_CODE_BYTES);
         if (records.size() != 1) throw new IOException("Invalid game code");
         return records.get(0);
+    }
+
+    // 论坛复制出来的文本会在码后追加「来自TapTap[ID:…]」，其中的字母数字也是 Base64 字符，只取最长的一段。
+    private static String longestBase64(String text) {
+        char[] chars = new char[text.length()];
+        int count = 0;
+        for (int i = 0; i < text.length(); i++) {
+            char value = text.charAt(i);
+            if (!Character.isWhitespace(value)) chars[count++] = value;
+        }
+        int bestStart = 0;
+        int bestLength = 0;
+        int start = -1;
+        for (int i = 0; i <= count; i++) {
+            if (i < count && isBase64Char(chars[i])) {
+                if (start < 0) start = i;
+            } else if (start >= 0) {
+                if (i - start > bestLength) {
+                    bestStart = start;
+                    bestLength = i - start;
+                }
+                start = -1;
+            }
+        }
+        return new String(chars, bestStart, bestLength);
+    }
+
+    private static boolean isBase64Char(char value) {
+        return (value >= 'A' && value <= 'Z') || (value >= 'a' && value <= 'z')
+                || (value >= '0' && value <= '9') || value == '+' || value == '/' || value == '=';
     }
 
     static String encodeList(List<GameRecord> records) throws IOException {
