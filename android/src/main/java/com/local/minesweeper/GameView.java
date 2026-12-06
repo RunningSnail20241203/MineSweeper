@@ -59,8 +59,13 @@ final class GameView extends View {
     private static final int SAVE_VERSION = 1;
     private static final long FLAG_HOLD_MILLIS = 320;
     private static final int REVEAL_ANIMATION_MILLIS = 110;
-    private static final int PLAYBACK_TAP_MILLIS = 300;
+    private static final int PLAYBACK_TAP_MILLIS = 420;
     private static final int CAMERA_SAMPLE_INTERVAL_MILLIS = 32;
+    // Gaps longer than this mean the recorded camera was idle, so playback holds instead of drifting.
+    private static final long CAMERA_EASE_MAX_MILLIS = 300;
+    private static final float PLAYBACK_TRACK_LEFT = 24, PLAYBACK_TRACK_RIGHT = 376;
+    private static final float PLAYBACK_TRACK_BOTTOM_OFFSET = 114, PLAYBACK_TRACK_TAP = 15;
+    private static final float PLAYBACK_TRACK_RESERVE = 18;
     private static final float[] FLAG_GLOW_WIDTHS = { 28, 16, 8, 2.5f };
     private static final float[] FLAG_GLOW_ALPHAS = { .05f, .10f, .20f, .55f };
     private static final int FLAG_GLOW_PERIOD_MILLIS = 2400;
@@ -82,6 +87,7 @@ final class GameView extends View {
     private final RectF overviewBounds = new RectF();
     private final RectF settingsBounds = new RectF();
     private final RectF playbackBounds = new RectF();
+    private final RectF playbackTrack = new RectF();
     private final RectF recordsBounds = new RectF();
     private final ArrayList<Hit> hits = new ArrayList<>();
     private final ArrayList<Integer> changed = new ArrayList<>();
@@ -104,9 +110,13 @@ final class GameView extends View {
     private ArrayList<GameRecord.Move> playbackMoves;
     private ArrayList<GameRecord.Camera> playbackCameras;
     private int playbackIndex, playbackCameraIndex;
-    private long playbackBase, playbackPausedAt, playbackSuspendAt, playbackTapAt;
+    private long playbackBase, playbackPausedAt, playbackSuspendAt, playbackTapAt, playbackLocateAt;
     private boolean playbackPaused, playbackCameraMoving, playbackTapFlag;
     private int playbackTapCell = -1;
+    private GameRecord playbackRecord;
+    private byte[] playbackLayout;
+    private int playbackLayoutMove = -1, pendingSeek = -1, seekIndex = -1;
+    private boolean seeking, locating;
     // Playback timestamps use a clock that starts when the board appears, not the first move.
     private long lastCameraSampleAt, recordAccumulated, recordStarted, playbackReturnRecordTime;
     private Minefield playbackReturnField;
@@ -204,12 +214,17 @@ final class GameView extends View {
         density = Math.min(w / WIDTH, h / 552f);
         viewportLeft = (w - WIDTH * density) / 2;
         height = h / density;
-        gameArea.set(20, 149, WIDTH - 20, Math.max(210, height - 114));
+        updateGameArea();
         settingsBounds.set(303, 16, 378, 64);
         playbackBounds.set(214, 70, 281, 112);
         recordsBounds.set(289, 70, 378, 112);
         updateBackdrop();
         fitImmediately();
+    }
+
+    private void updateGameArea() {
+        gameArea.set(20, 149, WIDTH - 20, Math.max(210, height -
+                (replaying ? PLAYBACK_TRACK_BOTTOM_OFFSET + PLAYBACK_TRACK_RESERVE : PLAYBACK_TRACK_BOTTOM_OFFSET)));
     }
 
     private void updateBackdrop() {
@@ -385,10 +400,15 @@ final class GameView extends View {
                     playbackPaused ? "继续播放" : "暂停", false, interactive, this::togglePlaybackPause);
             button(canvas, palette, 200, height - 95, 380, height - 43, "停止播放", false, interactive,
                     this::finishPlayback);
+            drawPlaybackProgress(canvas);
             int total = playbackMoves == null ? 0 : playbackMoves.size();
-            String status = playbackIndex >= total ? "回放结束"
-                    : (playbackPaused ? "已暂停 · " : "回放中 · ") + playbackIndex + "/" + total;
-            text(canvas, status, WIDTH / 2, height - 20, 13, palette.muted, false, true);
+            int shown = locating && pendingSeek >= 0 ? pendingSeek
+                    : seeking && seekIndex >= 0 ? seekIndex : playbackIndex;
+            String status = shown >= total ? "回放结束"
+                    : (locating ? "正在定位 · " : seeking ? "跳转到 · "
+                    : playbackPaused ? "已暂停 · " : "回放中 · ") + shown + "/" + total;
+            text(canvas, status + " · " + timeText(playbackMoveTime(shown)) + "/" + timeText(playbackTotalTime()),
+                    WIDTH / 2, height - 20, 13, palette.muted, false, true);
         } else if (field.isOver()) {
             if (resultAt == 0) {
                 button(canvas, palette, 20, height - 94, 380, height - 43, "查看结算", true, interactive,
@@ -406,9 +426,43 @@ final class GameView extends View {
         if (generation != null || generationNote != null) {
             float by = gameArea.bottom - 47;
             round(canvas, 49, by, 351, by + 34, 14, palette.notice);
-            text(canvas, generation != null ? "正在生成无猜棋盘…" : generationNote,
+            text(canvas, generation == null ? generationNote
+                            : locating ? "正在定位…" : "正在生成无猜棋盘…",
                     WIDTH / 2, by + 23, 14, palette.text, false, true);
         }
+    }
+
+    private void drawPlaybackProgress(Canvas canvas) {
+        int total = playbackMoves == null ? 0 : playbackMoves.size();
+        if (total == 0) {
+            playbackTrack.setEmpty();
+            return;
+        }
+        int shown = Math.max(0, Math.min(total, locating && pendingSeek >= 0 ? pendingSeek
+                : seeking && seekIndex >= 0 ? seekIndex : playbackIndex));
+        float centerY = height - PLAYBACK_TRACK_BOTTOM_OFFSET;
+        playbackTrack.set(PLAYBACK_TRACK_LEFT, centerY - PLAYBACK_TRACK_TAP,
+                PLAYBACK_TRACK_RIGHT, centerY + PLAYBACK_TRACK_TAP);
+        round(canvas, PLAYBACK_TRACK_LEFT, centerY - 3, PLAYBACK_TRACK_RIGHT, centerY + 3, 3,
+                color(palette.border, .85f));
+        float knob = PLAYBACK_TRACK_LEFT + (PLAYBACK_TRACK_RIGHT - PLAYBACK_TRACK_LEFT) * shown / total;
+        if (shown > 0)
+            round(canvas, PLAYBACK_TRACK_LEFT, centerY - 3, Math.max(PLAYBACK_TRACK_LEFT + 3, knob), centerY + 3, 3,
+                    palette.accent);
+        circle(canvas, knob, centerY, seeking ? 9 : 7.5f, palette.accent);
+        circle(canvas, knob, centerY, (seeking ? 9 : 7.5f) * .38f, color(palette.onAccent, .85f));
+    }
+
+    private long playbackMoveTime(int index) {
+        if (playbackMoves == null || index <= 0) return 0;
+        return playbackMoves.get(Math.min(index, playbackMoves.size()) - 1).time;
+    }
+
+    private long playbackTotalTime() {
+        long time = playbackMoveTime(playbackMoves == null ? 0 : playbackMoves.size());
+        if (playbackCameras != null && !playbackCameras.isEmpty())
+            time = Math.max(time, playbackCameras.get(playbackCameras.size() - 1).time);
+        return time;
     }
 
     private void metric(Canvas canvas, float l, float t, float r, String label, String value) {
@@ -479,16 +533,9 @@ final class GameView extends View {
         overviewBounds.set(left, top, left + field.columns * cellSize, top + field.rows * cellSize);
         canvas.drawBitmap(overview, null, overviewBounds, null);
         if (replaying && playbackTapCell >= 0 && playbackTapAt > 0) {
-            float age = now - playbackTapAt;
-            if (age >= 0 && age < PLAYBACK_TAP_MILLIS) {
-                float phase = ease(progress(age, PLAYBACK_TAP_MILLIS));
-                float fade = 1 - progress(age, PLAYBACK_TAP_MILLIS);
-                float x = left + (playbackTapCell % field.columns + .5f) * cellSize;
-                float y = top + (playbackTapCell / field.columns + .5f) * cellSize;
-                float radius = Math.max(6, cellSize) * (.7f + 1.3f * phase);
-                if (playbackTapFlag) circle(canvas, x, y, radius * .8f, color(palette.accent, .34f * fade));
-                else ring(canvas, x, y, radius, color(palette.accent, .60f * fade), 2);
-            }
+            float x = left + (playbackTapCell % field.columns + .5f) * cellSize;
+            float y = top + (playbackTapCell / field.columns + .5f) * cellSize;
+            drawPlaybackTap(canvas, x, y, Math.max(6, cellSize), now);
         }
     }
 
@@ -578,20 +625,7 @@ final class GameView extends View {
                     outline(canvas, cx - half, cy - half, cx + half, cy + half, radius, edge, .9f);
                 }
                 drawCellMark(canvas, cell, cx, cy, cellSize, now, open, mine, hit, mineAmount);
-                if (replaying && cell == playbackTapCell && playbackTapAt > 0) {
-                    float age = now - playbackTapAt;
-                    if (age >= 0 && age < PLAYBACK_TAP_MILLIS) {
-                        float phase = ease(progress(age, PLAYBACK_TAP_MILLIS));
-                        float fade = 1 - progress(age, PLAYBACK_TAP_MILLIS);
-                        if (playbackTapFlag) {
-                            circle(canvas, cx, cy, tile * (.18f + .22f * phase),
-                                    color(palette.accent, .34f * fade));
-                        } else {
-                            ring(canvas, cx, cy, tile * (.16f + .40f * phase),
-                                    color(palette.accent, .60f * fade), Math.max(1, cellSize * .045f));
-                        }
-                    }
-                }
+                if (replaying && cell == playbackTapCell) drawPlaybackTap(canvas, cx, cy, tile, now);
             }
         }
         if (textured) texturePaint.setShader(null);
@@ -878,6 +912,16 @@ final class GameView extends View {
             if (mixingInput) return true;
             downX = x;
             downY = y;
+            if (canSeekPlayback() && playbackTrack.contains(x, y)) {
+                seeking = true;
+                seekIndex = playbackIndex;
+                armedHit = null;
+                dragging = false;
+                boardGesture = false;
+                updateSeek(x);
+                invalidate();
+                return true;
+            }
             armedHit = hitAt(x, y);
             boardGesture = scene == Scene.BOARD && !replaying && armedHit == null && gameArea.contains(x, y);
             dragging = false;
@@ -916,6 +960,11 @@ final class GameView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_MOVE) {
+            if (seeking) {
+                updateSeek(x);
+                invalidate();
+                return true;
+            }
             if (pinch.isInProgress() || event.getPointerCount() != 1) return true;
             float dx = x - downX, dy = y - downY;
             if (outsideTapSlop(x, y)) {
@@ -933,6 +982,14 @@ final class GameView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_UP) {
+            if (seeking) {
+                seeking = false;
+                int target = seekIndex;
+                seekIndex = -1;
+                if (target >= 0) seekPlayback(target);
+                invalidate();
+                return true;
+            }
             Hit widget = armedHit;
             int cell = pressed;
             boolean flag = flagTool;
@@ -954,6 +1011,12 @@ final class GameView extends View {
             return true;
         }
         if (action == MotionEvent.ACTION_CANCEL) {
+            if (seeking) {
+                seeking = false;
+                seekIndex = -1;
+                invalidate();
+                return true;
+            }
             if (boardGesture) recordCamera(true);
             boardGesture = false;
             armedHit = null;
@@ -1005,6 +1068,16 @@ final class GameView extends View {
         int col = (int)Math.floor((x - left) / size);
         int row = (int)Math.floor((y - top) / size);
         return col >= 0 && col < field.columns && row >= 0 && row < field.rows ? row * field.columns + col : -1;
+    }
+
+    private boolean canSeekPlayback() {
+        return replaying && scene == Scene.BOARD && playbackMoves != null && !playbackMoves.isEmpty();
+    }
+
+    private void updateSeek(float x) {
+        int total = playbackMoves == null ? 0 : playbackMoves.size();
+        float fraction = clamp((x - PLAYBACK_TRACK_LEFT) / (PLAYBACK_TRACK_RIGHT - PLAYBACK_TRACK_LEFT), 0, 1);
+        seekIndex = Math.round(fraction * total);
     }
 
     private boolean canUseTool(int cell) {
@@ -1264,8 +1337,17 @@ final class GameView extends View {
         playbackCameraMoving = false;
         playbackPaused = false;
         playbackPausedAt = playbackSuspendAt = 0;
+        playbackLocateAt = 0;
         playbackTapCell = -1;
         playbackTapAt = 0;
+        playbackRecord = record;
+        playbackLayout = null;
+        playbackLayoutMove = -1;
+        pendingSeek = -1;
+        seekIndex = -1;
+        seeking = locating = false;
+        playbackTrack.set(PLAYBACK_TRACK_LEFT, height - PLAYBACK_TRACK_BOTTOM_OFFSET - PLAYBACK_TRACK_TAP,
+                PLAYBACK_TRACK_RIGHT, height - PLAYBACK_TRACK_BOTTOM_OFFSET + PLAYBACK_TRACK_TAP);
         lastCameraSampleAt = 0;
         long playbackStart = SystemClock.uptimeMillis();
         transition(Scene.BOARD);
@@ -1311,8 +1393,15 @@ final class GameView extends View {
         playbackCameraMoving = false;
         playbackPaused = false;
         playbackBase = playbackPausedAt = playbackSuspendAt = 0;
+        playbackLocateAt = 0;
         playbackTapCell = -1;
         playbackTapAt = 0;
+        playbackRecord = null;
+        playbackLayout = null;
+        playbackLayoutMove = -1;
+        pendingSeek = seekIndex = -1;
+        seeking = locating = false;
+        playbackTrack.setEmpty();
     }
 
     private void schedulePlayback(long delay) {
@@ -1348,12 +1437,13 @@ final class GameView extends View {
     }
 
     private long playbackTime(long now) {
+        if (playbackLocateAt > 0) return playbackLocateAt - playbackBase;
         return playbackPaused ? playbackPausedAt - playbackBase : now - playbackBase;
     }
 
     private void advancePlaybackCamera(long now) {
         playbackCameraMoving = false;
-        if (playbackCameras == null || playbackCameras.isEmpty()) return;
+        if (locating || playbackCameras == null || playbackCameras.isEmpty()) return;
         long time = playbackTime(now);
         GameRecord.Camera first = playbackCameras.get(0);
         if (time < first.time) return;
@@ -1365,6 +1455,10 @@ final class GameView extends View {
             return;
         }
         GameRecord.Camera to = playbackCameras.get(playbackCameraIndex + 1);
+        if (to.time - from.time > CAMERA_EASE_MAX_MILLIS) {
+            applyPlaybackCamera(from);
+            return;
+        }
         float ratio = to.time == from.time ? 1 : clamp((time - from.time) / (float)(to.time - from.time), 0, 1);
         zoom = from.zoom + (to.zoom - from.zoom) * ratio;
         left = from.left + (to.left - from.left) * ratio;
@@ -1379,7 +1473,7 @@ final class GameView extends View {
     }
 
     private long nextPlaybackCameraDelay(long now) {
-        if (!replaying || playbackPaused || playbackCameras == null) return -1;
+        if (!replaying || playbackPaused || locating || playbackCameras == null) return -1;
         long time = playbackTime(now);
         for (int i = playbackCameraIndex; i < playbackCameras.size(); i++) {
             long sample = playbackCameras.get(i).time;
@@ -1395,8 +1489,31 @@ final class GameView extends View {
         activeUntil = Math.max(activeUntil, playbackTapAt + PLAYBACK_TAP_MILLIS);
     }
 
+    private void drawPlaybackTap(Canvas canvas, float x, float y, float size, long now) {
+        if (playbackTapCell < 0 || playbackTapAt == 0) return;
+        float age = now - playbackTapAt;
+        if (age < 0 || age >= PLAYBACK_TAP_MILLIS) return;
+        float phase = progress(age, PLAYBACK_TAP_MILLIS);
+        float fade = 1 - phase;
+        float spread = ease(phase);
+        int accent = palette.accent;
+        if (playbackTapFlag) {
+            float radius = size * (.22f + .80f * spread);
+            halo(canvas, x, y, size * (.62f + .80f * spread), color(accent, .42f * fade));
+            circle(canvas, x, y, radius * .82f, color(accent, .30f * fade));
+            ring(canvas, x, y, radius, color(accent, .95f * fade), Math.max(2, size * .085f));
+            ring(canvas, x, y, radius * .58f, color(palette.text, .62f * fade * fade), Math.max(1, size * .04f));
+        } else {
+            float radius = size * (.26f + .85f * spread);
+            halo(canvas, x, y, size * (.70f + .90f * spread), color(accent, .36f * fade * fade));
+            ring(canvas, x, y, radius, color(accent, .95f * fade), Math.max(2, size * .09f));
+            ring(canvas, x, y, radius * .72f, color(palette.text, .50f * fade * fade), Math.max(1, size * .045f));
+        }
+    }
+
     private void advancePlayback() {
         if (!replaying || playbackPaused || scene != Scene.BOARD || field == null || playbackMoves == null) return;
+        if (locating) return;
         if (field.isOver() || playbackIndex >= playbackMoves.size()) {
             generationNote = "回放结束";
             invalidate();
@@ -1412,7 +1529,14 @@ final class GameView extends View {
                 && field.canReveal(move.cell);
         if (async) {
             markPlaybackTap(move.cell, move.flag);
-            if (move.hasNoGuessSeed) generate(move.cell, move.noGuessSeed);
+            if (move.hasNoGuessSeed && playbackLayout != null && playbackLayoutMove == playbackIndex) {
+                if (applyMove(move.cell, move.flag, playbackLayout, move.noGuessSeed, true)) {
+                    playbackIndex++;
+                    if (field.isOver()) generationNote = null;
+                    else scheduleNextPlayback();
+                } else generationNote = "回放中断";
+                invalidate();
+            } else if (move.hasNoGuessSeed) generate(move.cell, move.noGuessSeed, playbackIndex);
             else applyMove(move.cell, move.flag, null);
             return;
         }
@@ -1435,6 +1559,114 @@ final class GameView extends View {
         if (gameDialog == null) return;
         gameDialog.dismiss();
         gameDialog = null;
+    }
+
+    private void seekPlayback(int target) {
+        if (!replaying || playbackRecord == null || playbackMoves == null) return;
+        rebuildPlayback(Math.max(0, Math.min(playbackMoves.size(), target)));
+    }
+
+    private void rebuildPlayback(int target) {
+        GameRecord record = playbackRecord;
+        long now = SystemClock.uptimeMillis();
+        cancelGeneration();
+        audio.stopReveal();
+        Random replayRandom = new Random(record.seed);
+        Minefield replayField = new Minefield(record.columns, record.rows, record.mines, record.preset,
+                record.noGuess, record.mineRate);
+        int applied = 0;
+        boolean interrupted = false;
+        for (int i = 0; i < target; i++) {
+            GameRecord.Move move = playbackMoves.get(i);
+            if (move.cell < 0 || move.cell >= replayField.cells.length) {
+                interrupted = true;
+                break;
+            }
+            byte[] layout = null;
+            if (!move.flag && replayField.noGuess && replayField.state == Minefield.READY) {
+                if (!move.hasNoGuessSeed) {
+                    interrupted = true;
+                    break;
+                }
+                if (playbackLayout == null || playbackLayoutMove != i) {
+                    pendingSeek = target;
+                    requestPlaybackLayout(i, replayField, move.cell, move.noGuessSeed);
+                    return;
+                }
+                layout = playbackLayout;
+            }
+            changed.clear();
+            if (!(move.flag ? replayField.flag(move.cell, changed)
+                    : replayField.reveal(move.cell, replayRandom, layout, changed))) {
+                interrupted = true;
+                break;
+            }
+            applied++;
+        }
+        changed.clear();
+        field = replayField;
+        random = replayRandom;
+        prepareBoard();
+        if (scene == Scene.RESULT) {
+            transition(Scene.BOARD);
+            previous = null;
+        }
+        playbackIndex = applied;
+        long time = playbackMoveTime(applied);
+        playbackBase = now - time;
+        if (playbackPaused) playbackPausedAt = now;
+        applyPlaybackCameraAt(time);
+        accumulated = time;
+        started = !playbackPaused && applied > 0 && field.state == Minefield.PLAYING ? now : 0;
+        playbackTapCell = -1;
+        playbackTapAt = 0;
+        generationNote = interrupted ? "回放中断" : null;
+        invalidate();
+        if (!playbackPaused && applied < playbackMoves.size() && !field.isOver()) scheduleNextPlayback();
+    }
+
+    private void applyPlaybackCameraAt(long time) {
+        playbackCameraIndex = 0;
+        if (playbackCameras == null) return;
+        int index = -1;
+        for (int i = 0; i < playbackCameras.size() && playbackCameras.get(i).time <= time; i++) index = i;
+        if (index < 0) return;
+        playbackCameraIndex = index;
+        applyPlaybackCamera(playbackCameras.get(index));
+    }
+
+    private void requestPlaybackLayout(int moveIndex, Minefield opening, int cell, long seed) {
+        removeCallbacks(playbackStep);
+        Minefield request = opening.copyOpening(false);
+        long version = ++generationVersion;
+        locating = true;
+        playbackLocateAt = SystemClock.uptimeMillis();
+        generation = worker.submit(() -> {
+            byte[] result = NoGuess.generate(request, cell, seed);
+            post(() -> {
+                if (version != generationVersion) return;
+                generation = null;
+                locating = false;
+                if (result == null) {
+                    pendingSeek = -1;
+                    playbackBase += SystemClock.uptimeMillis() - playbackLocateAt;
+                    playbackLocateAt = 0;
+                    generationNote = "无法定位到该进度";
+                    if (!playbackPaused && playbackIndex < playbackMoves.size() && !field.isOver())
+                        scheduleNextPlayback();
+                    invalidate();
+                    return;
+                }
+                playbackLocateAt = 0;
+                playbackLayout = result;
+                playbackLayoutMove = moveIndex;
+                int target = pendingSeek;
+                pendingSeek = -1;
+                if (target >= 0) seekPlayback(target);
+                invalidate();
+            });
+        });
+        invalidate();
     }
 
     private void startBoard(int columns, int rows, int mines, int preset, boolean verified, int mineRate) {
@@ -1497,6 +1729,7 @@ final class GameView extends View {
         overview = null;
         overviewRow = null;
         entryRings = new byte[animatedCells];
+        updateGameArea();
         if (animatedCells != 0) {
             float centerX = (field.columns - 1) / 2f, centerY = (field.rows - 1) / 2f;
             entryDelay = Math.min(52, 365f / Math.max(1, (float)Math.hypot(centerX, centerY)));
@@ -1623,9 +1856,16 @@ final class GameView extends View {
     }
 
     private void generate(int cell, long seed) {
+        generate(cell, seed, -1);
+    }
+
+    private void generate(int cell, long seed, int moveIndex) {
         Minefield request = field.copyOpening(false);
         long version = ++generationVersion;
         generationNote = null;
+        locating = false;
+        playbackLocateAt = 0;
+        pendingSeek = -1;
         generation = worker.submit(() -> {
             byte[] result = NoGuess.generate(request, cell, seed);
             post(() -> {
@@ -1633,14 +1873,20 @@ final class GameView extends View {
                 generation = null;
                 if (result == null) {
                     generationNote = replaying ? "回放中断：无法生成棋盘" : "未生成无猜棋盘，点格重试";
-                } else if (applyMove(cell, false, result, seed, true)) {
-                    if (replaying) {
-                        playbackIndex++;
-                        if (field.isOver()) generationNote = null;
-                        else scheduleNextPlayback();
+                } else {
+                    if (replaying && moveIndex >= 0) {
+                        playbackLayout = result;
+                        playbackLayoutMove = moveIndex;
                     }
-                } else if (replaying) {
-                    generationNote = "回放中断";
+                    if (applyMove(cell, false, result, seed, true)) {
+                        if (replaying) {
+                            playbackIndex++;
+                            if (field.isOver()) generationNote = null;
+                            else scheduleNextPlayback();
+                        }
+                    } else if (replaying) {
+                        generationNote = "回放中断";
+                    }
                 }
                 invalidate();
             });
@@ -1653,6 +1899,9 @@ final class GameView extends View {
         if (generation != null) generation.cancel(true);
         generation = null;
         generationNote = null;
+        locating = false;
+        playbackLocateAt = 0;
+        pendingSeek = -1;
     }
 
     boolean back() {
