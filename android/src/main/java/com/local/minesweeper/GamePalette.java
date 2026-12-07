@@ -8,11 +8,16 @@ enum GamePalette {
     PINE("树林", 0xff496b35, 0xff263d21, 0xff52613a, 0xff344a2b, 0xff3d572f,
             0xff708853, 0xfffff4d3, 0xffdce9b8, 0xffffd78b, 0xffe6eac2,
             0xffecc278, 0xffcce09a, 0xffdfeab1, 0xffffa58c,
-            0xff263f23, 0xff587446, 0xf2364d2e, 0xff14230f, 0xff30442a, 0xff394f2d);
+            0xff263f23, 0xff587446, 0xf2364d2e, 0xff14230f, 0xff30442a, 0xff394f2d),
+    CANDY("糖果", 0xff83cff4, 0xff8ad0f2, 0xff67bde9, 0xffbce1f4, 0xffa9d7f2,
+            0xff5898c3, 0xff153856, 0xff204567, 0xff734411, 0xffc5e4f3,
+            0xff704317, 0xffa5d461, 0xffffca72, 0xff903a3d,
+            0xff8dcef0, 0xff5998c1, 0xf2c7e5f4, 0xff71aed4, 0xffbde1f5, 0xffc4e3f3);
 
     final String label;
     final int swatch, background, backdropStart, surface, panel, border, text, muted, accent, revealed;
-    final int onAccent, pressedAccent, pressedPanel, decor, secondary, danger, hitMine, shadow, highlight, grid, gridBorder;
+    final int onAccent, primaryFill, primaryPressed, primaryText, pressedPanel;
+    final int decor, secondary, danger, hitMine, shadow, highlight, grid, gridBorder;
     final int notice, resultShade, resultPanel, resultStat;
     final int[] numbers, confetti;
 
@@ -32,14 +37,17 @@ enum GamePalette {
         this.accent = accent;
         this.revealed = revealed;
 
-        shadow = background;
-        onAccent = background;
-        this.pressedAccent = pressedAccent;
+        boolean lightBackground = luminance(background) > .5;
+        shadow = lightBackground ? text : background;
+        onAccent = contrast(background, accent) >= 4.5 ? background : 0xffffffff;
+        primaryFill = lightBackground ? secondary : accent;
+        primaryPressed = lightBackground ? mix(secondary, text, .18f) : pressedAccent;
+        primaryText = lightBackground ? text : onAccent;
         pressedPanel = swatch;
         this.decor = decor;
         this.secondary = secondary;
         this.danger = danger;
-        hitMine = mix(danger, 0xffae5046, .35f);
+        hitMine = lightBackground ? mix(danger, resultPanel, .77f) : mix(danger, 0xffae5046, .35f);
         highlight = text;
         this.grid = grid;
         this.gridBorder = gridBorder;

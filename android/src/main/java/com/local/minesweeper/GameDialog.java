@@ -1,5 +1,8 @@
 package com.local.minesweeper;
 
+import android.animation.ObjectAnimator;
+import android.animation.PropertyValuesHolder;
+import android.animation.StateListAnimator;
 import android.app.Activity;
 import android.app.Dialog;
 import android.content.Context;
@@ -16,6 +19,7 @@ import android.view.Gravity;
 import android.view.View;
 import android.view.Window;
 import android.view.WindowManager;
+import android.view.animation.OvershootInterpolator;
 import android.widget.Button;
 import android.widget.LinearLayout;
 import android.widget.RadioButton;
@@ -204,7 +208,7 @@ final class GameDialog {
                 WRAP_CONTENT);
     }
 
-    private void addButton(LinearLayout row, String label, boolean primary, Runnable action) {
+    Button addButton(LinearLayout row, String label, boolean primary, Runnable action) {
         Context context = row.getContext();
         Button button = new Button(context);
         button.setText(label);
@@ -220,22 +224,36 @@ final class GameDialog {
             action.run();
         });
         styleButton(button, primary);
+        if (palette == GamePalette.CANDY) {
+            StateListAnimator motion = new StateListAnimator();
+            motion.addState(new int[] {android.R.attr.state_pressed}, ObjectAnimator.ofPropertyValuesHolder(button,
+                    PropertyValuesHolder.ofFloat(View.SCALE_X, 1.024f),
+                    PropertyValuesHolder.ofFloat(View.SCALE_Y, .924f)).setDuration(60));
+            ObjectAnimator release = ObjectAnimator.ofPropertyValuesHolder(button,
+                    PropertyValuesHolder.ofFloat(View.SCALE_X, 1f),
+                    PropertyValuesHolder.ofFloat(View.SCALE_Y, 1f));
+            release.setDuration(180);
+            release.setInterpolator(new OvershootInterpolator(1.4f));
+            motion.addState(new int[0], release);
+            button.setStateListAnimator(motion);
+        }
         LinearLayout.LayoutParams params = new LinearLayout.LayoutParams(0, dp(context, 48), 1);
         if (row.getChildCount() > 0) params.leftMargin = dp(context, 10);
         row.addView(button, params);
+        return button;
     }
 
     private void styleButton(Button button, boolean primary) {
         Context context = button.getContext();
-        button.setTextColor(primary ? palette.onAccent : palette.text);
+        button.setTextColor(primary ? palette.primaryText : palette.text);
         StateListDrawable background = new StateListDrawable();
         background.addState(new int[] {android.R.attr.state_pressed},
-                rounded(context, primary ? palette.pressedAccent : palette.pressedPanel, primary ? 0 : palette.border, 14));
+                rounded(context, primary ? palette.primaryPressed : palette.pressedPanel, primary ? 0 : palette.border, 14));
         background.addState(new int[] {android.R.attr.state_focused},
-                rounded(context, primary ? palette.accent : palette.panel,
+                rounded(context, primary ? palette.primaryFill : palette.panel,
                         primary ? palette.highlight : palette.accent, 14));
         background.addState(new int[0],
-                rounded(context, primary ? palette.accent : palette.panel, primary ? 0 : palette.border, 14));
+                rounded(context, primary ? palette.primaryFill : palette.panel, primary ? 0 : palette.border, 14));
         button.setBackground(background);
     }
 

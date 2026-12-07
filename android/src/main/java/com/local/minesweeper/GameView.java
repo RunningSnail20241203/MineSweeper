@@ -1,5 +1,6 @@
 package com.local.minesweeper;
 
+import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
@@ -7,7 +8,9 @@ import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
 import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.LightingColorFilter;
 import android.graphics.LinearGradient;
+import android.graphics.NinePatch;
 import android.graphics.Paint;
 import android.graphics.Path;
 import android.graphics.RadialGradient;
@@ -15,9 +18,9 @@ import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Shader;
 import android.graphics.Typeface;
+import android.os.Build;
 import android.os.Bundle;
 import android.os.SystemClock;
-import android.text.InputType;
 import android.util.Base64;
 import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
@@ -28,8 +31,6 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.Button;
-import android.widget.EditText;
-import android.widget.Toast;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -72,6 +73,9 @@ final class GameView extends View {
     private static final int DETAIL_CELL_SIZE = 20;
     private static final int OVERVIEW_CELL_SIZE = 4;
     private static final int GRASS_ATLAS_COLUMNS = 4;
+    private static final int CANDY_BUTTON_TEXTURE_SCALE = 2;
+    private static final int CANDY_BUTTON_REBOUND_MILLIS = 180;
+    private static final LightingColorFilter CANDY_BUTTON_PRESSED = new LightingColorFilter(0xffe9e9e9, 0);
 
     private final Activity activity;
     private final GameAudio audio;
@@ -80,14 +84,15 @@ final class GameView extends View {
     private final SharedPreferences preferences;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint texturePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
+    private final RectF candyBounds = new RectF();
+    private final Rect candyButtonBounds = new Rect();
     private final WoodlandBackdrop woodlandBackdrop;
+    private final CandyBackdrop candyBackdrop;
     private final Path path = new Path();
     private final RectF gameArea = new RectF();
     private final RectF overviewBounds = new RectF();
     private final RectF settingsBounds = new RectF();
-    private final RectF playbackBounds = new RectF();
     private final RectF playbackTrack = new RectF();
-    private final RectF recordsBounds = new RectF();
     private final ArrayList<Hit> hits = new ArrayList<>();
     private final ArrayList<Integer> changed = new ArrayList<>();
     private final ArrayList<GameRecord> records = new ArrayList<>();
@@ -140,18 +145,23 @@ final class GameView extends View {
     private LinearGradient backdrop;
     private BitmapShader grassShader;
     private int grassSampleSize;
+    private Bitmap candyTile, candyFlag, candyMine;
+    private NinePatch candyPrimary, candySecondary;
     private final HomeAccessibility homeAccessibility = new HomeAccessibility();
     private Hit armedHit;
+    private Hit candyRebound;
+    private long candyReleasedAt;
     private int pressed = -1, rebounding = -1;
     private long pressedAt, releasedAt;
     private boolean dragging, boardGesture, moveArmed;
     private float downX, downY, dragLeft, dragTop;
 
-    GameView(Activity activity, GameAudio audio, WoodlandBackdrop woodlandBackdrop) {
+    GameView(Activity activity, GameAudio audio, WoodlandBackdrop woodlandBackdrop, CandyBackdrop candyBackdrop) {
         super(activity);
         this.activity = activity;
         this.audio = audio;
         this.woodlandBackdrop = woodlandBackdrop;
+        this.candyBackdrop = candyBackdrop;
         appName = activity.getString(activity.getApplicationInfo().labelRes);
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
@@ -212,8 +222,6 @@ final class GameView extends View {
         height = h / density;
         updateGameArea();
         settingsBounds.set(303, 16, 378, 64);
-        playbackBounds.set(214, 70, 281, 112);
-        recordsBounds.set(289, 70, 378, 112);
         updateBackdrop();
         fitImmediately();
     }
@@ -224,10 +232,29 @@ final class GameView extends View {
     }
 
     private void updateBackdrop() {
-        backdrop = new LinearGradient(0, 0, WIDTH, height, palette.backdropStart, palette.background,
-                Shader.TileMode.CLAMP);
+        boolean candy = palette == GamePalette.CANDY;
+        candyBackdrop.showCandy(candy);
+        if (candy) {
+            if (candyTile == null) {
+                candyTile = BitmapFactory.decodeResource(getResources(), R.drawable.candy_tile);
+                candyFlag = BitmapFactory.decodeResource(getResources(), R.drawable.candy_flag);
+                candyMine = BitmapFactory.decodeResource(getResources(), R.drawable.candy_mine);
+                candyPrimary = candyButton(R.drawable.candy_button_gold);
+                candySecondary = candyButton(R.drawable.candy_button_blue);
+            }
+        } else {
+            backdrop = new LinearGradient(0, 0, WIDTH, height, palette.backdropStart, palette.background,
+                    Shader.TileMode.CLAMP);
+        }
         boolean woodland = palette == GamePalette.PINE;
         woodlandBackdrop.showWoodland(woodland);
+        int barColor = candy ? palette.background : GamePalette.CLASSIC.background;
+        activity.getWindow().setStatusBarColor(barColor);
+        activity.getWindow().setNavigationBarColor(barColor);
+        View decorView = activity.getWindow().getDecorView();
+        int lightBars = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        int barAppearance = decorView.getSystemUiVisibility() & ~lightBars;
+        decorView.setSystemUiVisibility(candy ? barAppearance | lightBars : barAppearance);
         if (woodland && grassShader == null) {
             Bitmap grass = BitmapFactory.decodeResource(getResources(), R.drawable.woodland_grass);
             if (grass != null) {
@@ -239,6 +266,7 @@ final class GameView extends View {
 
     @Override protected void onDraw(Canvas canvas) {
         long now = SystemClock.uptimeMillis();
+        if (candyRebound != null && now - candyReleasedAt >= CANDY_BUTTON_REBOUND_MILLIS) candyRebound = null;
         removeCallbacks(clockTick);
         if (scene == Scene.SPLASH && now - sceneAt >= 940) transition(Scene.HOME);
         if (scene == Scene.BOARD && resultAt > 0 && now >= resultAt) {
@@ -287,7 +315,7 @@ final class GameView extends View {
     }
 
     private void drawBackdrop(Canvas canvas) {
-        if (palette == GamePalette.PINE && woodlandBackdrop.hasArtwork()) return;
+        if (palette == GamePalette.CANDY || (palette == GamePalette.PINE && woodlandBackdrop.hasArtwork())) return;
         canvas.drawColor(palette.background);
         paint.setColor(Color.WHITE);
         paint.setShader(backdrop);
@@ -322,30 +350,28 @@ final class GameView extends View {
         if (woodland) {
             text(canvas, appName, 28, 50, 36, palette.text, true, false);
         } else {
-            halo(canvas, 305, top + 68, 154, color(palette.decor, .13f));
-            drawClassicPattern(canvas, 217, top + 8);
+            if (palette == GamePalette.CLASSIC) {
+                halo(canvas, 305, top + 68, 154, color(palette.decor, .13f));
+                drawClassicPattern(canvas, 217, top + 8);
+            }
             text(canvas, appName, 28, top + 72, 44, palette.text, true, false);
         }
         button(canvas, palette, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                 SETTINGS_LABEL, false, interactive, this::showSettings);
-        button(canvas, palette, playbackBounds.left, playbackBounds.top, playbackBounds.right, playbackBounds.bottom,
-                "播放对局", false, interactive, 14, this::showPlaybackDialog);
-        button(canvas, palette, recordsBounds.left, recordsBounds.top, recordsBounds.right, recordsBounds.bottom,
-                "本地记录", false, interactive, 14, this::showRecords);
         if (homeAccessibility.focused == SETTINGS_ID)
             outline(canvas, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                     14, palette.text, 2);
 
-        float cardBottom = card + (woodland ? 165 : 244);
+        float cardBottom = card + (woodland ? 165 : 210);
         round(canvas, 22, card, 378, cardBottom, 24, woodland ? color(palette.surface, .92f) : palette.surface);
         outline(canvas, 22, card, 378, cardBottom, 24, palette.border, 1);
-        float modeY = card + (woodland ? 40 : 48);
-        float levelY = card + (woodland ? 116 : 138);
+        float modeY = card + (woodland ? 40 : 42);
+        float levelY = card + (woodland ? 116 : 121);
         float optionHeight = woodland ? 42 : 44;
-        text(canvas, "模式", 41, card + (woodland ? 29 : 35), 15, palette.muted, true, false);
+        text(canvas, "模式", 41, card + (woodland ? 29 : 30), 15, palette.muted, true, false);
         button(canvas, palette, 40, modeY, 194, modeY + optionHeight, "经典", !noGuess, interactive, () -> chooseMode(false));
         button(canvas, palette, 206, modeY, 360, modeY + optionHeight, "无猜", noGuess, interactive, () -> chooseMode(true));
-        text(canvas, "难度", 41, card + (woodland ? 106 : 126), 15, palette.muted, true, false);
+        text(canvas, "难度", 41, card + (woodland ? 106 : 108), 15, palette.muted, true, false);
         for (int i = 0; i < LEVELS.length; i++) {
             final int index = i;
             float x = 40 + i * 81;
@@ -354,14 +380,19 @@ final class GameView extends View {
         }
         int[] config = configuration();
         text(canvas, config[0] + " × " + config[1] + "   ·   " + config[2] + " 雷",
-                WIDTH / 2, card + (woodland ? 192 : 219), 17, palette.text, false, true);
-        button(canvas, palette, 22, card + (woodland ? 214 : 263), 378, card + (woodland ? 266 : 321),
+                WIDTH / 2, card + 192, 17, palette.text, false, true);
+        float nextButton = card + (woodland ? 214 : 228);
+        button(canvas, palette, 22, nextButton, 378, nextButton + 52,
                 "开始新游戏", true, interactive, this::newFromMenu);
+        nextButton += 62;
         if (field != null) {
-            button(canvas, palette, 22, card + (woodland ? 276 : 333), 378, card + (woodland ? 325 : 383),
+            button(canvas, palette, 22, nextButton, 378, nextButton + 48,
                     field.isOver() ? "查看上局" : "继续上局",
                     false, interactive, this::showBoard);
+            nextButton += 58;
         }
+        button(canvas, palette, 22, nextButton, 378, nextButton + 48,
+                "回放", false, interactive, this::showReplay);
     }
 
     private void drawClassicPattern(Canvas canvas, float x, float y) {
@@ -474,13 +505,51 @@ final class GameView extends View {
     private void button(Canvas canvas, GamePalette theme, float l, float t, float r, float b, String label, boolean primary,
                         boolean interactive, float labelSize, Runnable action) {
         boolean down = armedHit != null && armedHit.label.equals(label);
-        int fill = primary ? theme.accent : theme.panel;
-        if (down) fill = mix(fill, theme.shadow, .13f);
         float displacement = down ? 2 : 0;
-        round(canvas, l, t + displacement, r, b - displacement, 14, fill);
-        if (!primary) outline(canvas, l, t + displacement, r, b - displacement, 14, theme.border, 1);
-        text(canvas, label, (l + r) / 2, (t + b) / 2 + 6, labelSize, primary ? theme.onAccent : theme.text, true, true);
+        NinePatch art = theme == GamePalette.CANDY ? (primary ? candyPrimary : candySecondary) : null;
+        float labelShift = 0;
+        if (art != null) {
+            float squash = down && candyButtonMotionEnabled() ? 1 : 0;
+            if (!down && candyRebound != null && candyRebound.label.equals(label)
+                    && candyRebound.bounds.left == l && candyRebound.bounds.top == t) {
+                float phase = progress(SystemClock.uptimeMillis() - candyReleasedAt, CANDY_BUTTON_REBOUND_MILLIS);
+                float remaining = 1 - phase;
+                squash = remaining * remaining * (float) Math.cos(7.8f * phase);
+            }
+            float spread = (r - l) * .012f * squash;
+            float inset = (b - t) * .038f * squash;
+            labelShift = 1.4f * squash;
+            int scale = CANDY_BUTTON_TEXTURE_SCALE;
+            candyButtonBounds.set(Math.round((l - spread) * scale), Math.round((t + inset + labelShift) * scale),
+                    Math.round((r + spread) * scale), Math.round((b - inset + labelShift) * scale));
+            texturePaint.setAlpha(255);
+            if (down) texturePaint.setColorFilter(CANDY_BUTTON_PRESSED);
+            canvas.save();
+            canvas.scale(1f / scale, 1f / scale);
+            art.draw(canvas, candyButtonBounds, texturePaint);
+            canvas.restore();
+            if (down) texturePaint.setColorFilter(null);
+        } else {
+            int fill = primary ? theme.primaryFill : theme.panel;
+            if (down) fill = mix(fill, theme.shadow, .13f);
+            round(canvas, l, t + displacement, r, b - displacement, 14, fill);
+            if (!primary) outline(canvas, l, t + displacement, r, b - displacement, 14, theme.border, 1);
+        }
+        text(canvas, label, (l + r) / 2, (t + b) / 2 + 6 + labelShift, labelSize,
+                primary ? theme.primaryText : theme.text, true, true);
         if (interactive) hits.add(new Hit(new RectF(l, t, r, b), label, action));
+    }
+
+    private NinePatch candyButton(int resource) {
+        Bitmap bitmap = BitmapFactory.decodeResource(getResources(), resource);
+        byte[] chunk = bitmap == null ? null : bitmap.getNinePatchChunk();
+        if (chunk == null) return null;
+        bitmap.setDensity(Bitmap.DENSITY_NONE);
+        return new NinePatch(bitmap, chunk);
+    }
+
+    private static boolean candyButtonMotionEnabled() {
+        return Build.VERSION.SDK_INT < 26 || ValueAnimator.areAnimatorsEnabled();
     }
 
     private void drawGrid(Canvas canvas, long now) {
@@ -575,6 +644,7 @@ final class GameView extends View {
         float pressedAmount = .30f + .70f * ease(progress(now - pressedAt, 75));
         float reboundAmount = .65f * (1 - ease(progress(now - releasedAt, 120)));
         boolean textured = palette == GamePalette.PINE && grassShader != null && cellSize >= 12;
+        boolean gummy = palette == GamePalette.CANDY && candyTile != null && cellSize >= 9;
         if (textured) texturePaint.setShader(grassShader);
         for (int y = firstY; y < endY; y++) {
             for (int x = firstX; x < endX; x++) {
@@ -616,7 +686,11 @@ final class GameView extends View {
                     float covered = 1 - (mine ? mineAmount : open);
                     if (covered > 0) drawGrass(canvas, x, y, cx, cy, half, radius, covered * (1 - .5f * sink));
                 }
-                if (cellSize >= 12 && (open < .99f || sink > 0)) {
+                if (gummy && !hit) {
+                    float covered = 1 - (mine ? mineAmount : open);
+                    if (covered > 0) drawCandy(canvas, candyTile, cx, cy, 2 * half, covered * (1 - .38f * sink));
+                }
+                if (cellSize >= 12 && ((!gummy && open < .99f) || sink > 0)) {
                     int edge = sink > 0 ? color(palette.accent, .58f * sink) : color(palette.border, .9f * (1 - open));
                     outline(canvas, cx - half, cy - half, cx + half, cy + half, radius, edge, .9f);
                 }
@@ -647,6 +721,13 @@ final class GameView extends View {
         canvas.drawRoundRect(sampleX, sampleY, sampleX + grassSampleSize, sampleY + grassSampleSize,
                 corner, corner, texturePaint);
         canvas.restore();
+    }
+
+    private void drawCandy(Canvas canvas, Bitmap bitmap, float x, float y, float size, float opacity) {
+        float half = size / 2;
+        candyBounds.set(x - half, y - half, x + half, y + half);
+        texturePaint.setAlpha(Math.round(255 * opacity));
+        canvas.drawBitmap(bitmap, null, candyBounds, texturePaint);
     }
 
     private Bitmap grassWithFlowers(Bitmap grass) {
@@ -701,7 +782,7 @@ final class GameView extends View {
             }
             int tint = field.state == Minefield.LOST && field.numbers[cell] != Minefield.MINE ?
                     mix(palette.accent, palette.danger, mineAmount) : palette.accent;
-            if (size >= 12)
+            if (size >= 12 || (palette == GamePalette.CANDY && size >= 9))
                 flag(canvas, x, y + shift, size * .65f * scale, color(tint, opacity));
             else circle(canvas, x, y + shift, Math.max(.6f, size * .30f * scale), color(tint, opacity));
         } else if (mine) {
@@ -740,7 +821,7 @@ final class GameView extends View {
         String primaryLabel = replaying ? "结束回放" : "再来一局";
         GameRecord codeRecord = !replaying && currentRecord != null && currentRecord.matches(field)
                 ? currentRecord : null;
-        Runnable copyAction = codeRecord == null ? null : () -> RecordsDialog.copyCode(activity, codeRecord);
+        Runnable copyAction = codeRecord == null ? null : () -> ReplayDialog.copyCode(activity, codeRecord);
         button(canvas, palette, 35, y + 337, 365, y + 388, primaryLabel, true, actionsEnabled, primaryAction);
         if (copyAction == null) {
             button(canvas, palette, 35, y + 400, 365, y + 443, "查看棋盘", false, actionsEnabled,
@@ -805,6 +886,11 @@ final class GameView extends View {
     }
 
     private void flag(Canvas canvas, float x, float y, float size, int shade) {
+        if (palette == GamePalette.CANDY && candyFlag != null
+                && (shade & 0x00ffffff) == (palette.accent & 0x00ffffff)) {
+            drawCandy(canvas, candyFlag, x, y, size, Color.alpha(shade) / 255f);
+            return;
+        }
         line(canvas, x - .22f * size, y - .34f * size, x - .22f * size, y + .33f * size, shade, .07f * size);
         line(canvas, x - .38f * size, y + .33f * size, x + .12f * size, y + .33f * size, shade, .07f * size);
         path.reset();
@@ -826,7 +912,11 @@ final class GameView extends View {
     }
 
     private void mine(Canvas canvas, float x, float y, float size, int shade) {
-        if (palette == GamePalette.CLASSIC) {
+        if (palette == GamePalette.CANDY && candyMine != null) {
+            drawCandy(canvas, candyMine, x, y, size, Color.alpha(shade) / 255f);
+            return;
+        }
+        if (palette != GamePalette.PINE) {
             circle(canvas, x, y, size * .32f, shade);
             for (int i = 0; i < 8; i++) {
                 double angle = i * Math.PI / 4;
@@ -946,6 +1036,7 @@ final class GameView extends View {
             armedHit = null;
             stopPress();
             dragging = true;
+            invalidate();
             return true;
         }
         if (action == MotionEvent.ACTION_POINTER_UP && boardGesture) {
@@ -996,6 +1087,11 @@ final class GameView extends View {
             if (boardGesture) endCameraSegment();
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
+                if (palette == GamePalette.CANDY && candyButtonMotionEnabled()) {
+                    candyRebound = widget;
+                    candyReleasedAt = SystemClock.uptimeMillis();
+                    activeUntil = Math.max(activeUntil, candyReleasedAt + CANDY_BUTTON_REBOUND_MILLIS);
+                }
                 performClick();
                 audio.play(GameAudio.Effect.BUTTON);
                 widget.action.run();
@@ -1249,39 +1345,9 @@ final class GameView extends View {
         gameDialog.showSettings(this::choosePalette);
     }
 
-    private void showRecords() {
+    private void showReplay() {
         dismissGameDialog();
-        gameDialog = RecordsDialog.show(activity, audio, palette, records, this::startPlayback);
-    }
-
-    private void showPlaybackDialog() {
-        dismissGameDialog();
-        GameDialog dialog = new GameDialog(activity, audio, palette, "播放对局");
-        EditText input = new EditText(activity);
-        input.setHint("粘贴扫雷码");
-        input.setTextColor(palette.text);
-        input.setHintTextColor(palette.muted);
-        input.setTextSize(13);
-        input.setSingleLine(false);
-        input.setMaxLines(4);
-        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
-                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
-        input.setBackground(GameDialog.rounded(activity, palette.panel, palette.border, 12));
-        int inset = GameDialog.dp(activity, 10);
-        input.setPadding(inset, inset, inset, inset);
-        dialog.addContent(input, 14);
-        dialog.addContent(GameDialog.text(activity, "从记录中复制扫雷码后粘贴到这里，即可回放。",
-                13, palette.muted, false), 10);
-        gameDialog = dialog;
-        dialog.show("播放", () -> {
-            try {
-                startPlayback(GameRecord.decodeCode(input.getText().toString()));
-            } catch (GameRecord.IncompleteCodeException error) {
-                Toast.makeText(activity, "扫雷码不完整", Toast.LENGTH_SHORT).show();
-            } catch (IOException | RuntimeException error) {
-                Toast.makeText(activity, "扫雷码无效", Toast.LENGTH_SHORT).show();
-            }
-        });
+        gameDialog = ReplayDialog.show(activity, audio, palette, records, this::startPlayback);
     }
 
     private void choosePalette(GamePalette choice) {
@@ -1948,6 +2014,7 @@ final class GameView extends View {
     void resume() {
         running = true;
         woodlandBackdrop.setRunning(true);
+        candyBackdrop.setRunning(true);
         long now = SystemClock.uptimeMillis();
         if (scene == Scene.BOARD && field != null && field.state == Minefield.PLAYING && started == 0
                 && (!replaying || !playbackPaused)) started = now;
@@ -1965,6 +2032,7 @@ final class GameView extends View {
     void pause() {
         running = false;
         woodlandBackdrop.setRunning(false);
+        candyBackdrop.setRunning(false);
         removeCallbacks(clockTick);
         removeCallbacks(playbackStep);
         long now = SystemClock.uptimeMillis();

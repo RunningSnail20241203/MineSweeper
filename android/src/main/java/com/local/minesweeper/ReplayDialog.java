@@ -4,12 +4,16 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ClipboardManager;
 import android.content.Context;
+import android.text.InputType;
 import android.view.Gravity;
+import android.widget.Button;
+import android.widget.EditText;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.IOException;
 import java.text.SimpleDateFormat;
 import java.util.Date;
 import java.util.List;
@@ -22,7 +26,7 @@ import static com.local.minesweeper.GameDialog.dp;
 import static com.local.minesweeper.GameDialog.rounded;
 import static com.local.minesweeper.GameDialog.text;
 
-final class RecordsDialog {
+final class ReplayDialog {
     interface OnPlay {
         void play(GameRecord record);
     }
@@ -31,11 +35,51 @@ final class RecordsDialog {
 
     static GameDialog show(Activity activity, GameAudio audio, GamePalette palette, List<GameRecord> records,
                            OnPlay onPlay) {
-        GameDialog dialog = new GameDialog(activity, audio, palette, "本地记录");
+        GameDialog dialog = new GameDialog(activity, audio, palette, "回放");
+        LinearLayout form = new LinearLayout(activity);
+        form.setGravity(Gravity.CENTER_VERTICAL);
+        form.setFocusableInTouchMode(true);
+        EditText input = new EditText(activity);
+        input.setHint("粘贴扫雷码");
+        input.setTextColor(palette.text);
+        input.setHintTextColor(palette.muted);
+        input.setTextSize(13);
+        input.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_FLAG_MULTI_LINE
+                | InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
+        input.setMaxLines(4);
+        input.setMinHeight(dp(activity, 48));
+        input.setBackground(rounded(activity, palette.panel, palette.border, 12));
+        int inset = dp(activity, 10);
+        input.setPadding(inset, inset, inset, inset);
+        form.addView(input, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+        Button confirm = dialog.addButton(form, "确认", true, () -> {
+            String code = input.getText().toString();
+            if (code.trim().isEmpty()) {
+                input.setError("请输入扫雷码");
+                return;
+            }
+            GameRecord record;
+            try {
+                record = GameRecord.decodeCode(code);
+            } catch (GameRecord.IncompleteCodeException error) {
+                input.setError("扫雷码不完整");
+                return;
+            } catch (IOException | RuntimeException error) {
+                input.setError("扫雷码无效");
+                return;
+            }
+            onPlay.play(record);
+        });
+        LinearLayout.LayoutParams confirmSize = (LinearLayout.LayoutParams) confirm.getLayoutParams();
+        confirmSize.width = dp(activity, 64);
+        confirmSize.weight = 0;
+        dialog.addContent(form, 12);
+        form.requestFocus();
+        dialog.addContent(text(activity, "本地记录", 15, palette.text, true), 16);
         if (records.isEmpty()) {
             TextView empty = text(activity, "还没有对局记录，开始一局吧。", 15, palette.muted, false);
             empty.setGravity(Gravity.CENTER);
-            dialog.addContent(empty, 18);
+            dialog.addContent(empty, 12);
             dialog.show();
             return dialog;
         }
@@ -54,7 +98,6 @@ final class RecordsDialog {
             row.setFocusable(true);
             row.setOnClickListener(view -> {
                 audio.play(GameAudio.Effect.BUTTON);
-                dialog.dismiss();
                 onPlay.play(record);
             });
 
@@ -66,10 +109,10 @@ final class RecordsDialog {
             summary.setLineSpacing(0, 1.18f);
             row.addView(summary, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
 
-            TextView code = text(activity, "扫雷码", 13, palette.onAccent, true);
+            TextView code = text(activity, "扫雷码", 13, palette.primaryText, true);
             code.setGravity(Gravity.CENTER);
             code.setPadding(dp(activity, 12), dp(activity, 8), dp(activity, 12), dp(activity, 8));
-            code.setBackground(rounded(activity, palette.accent, 0, 12));
+            code.setBackground(rounded(activity, palette.primaryFill, 0, 12));
             code.setClickable(true);
             code.setFocusable(true);
             code.setOnClickListener(view -> {
@@ -86,10 +129,6 @@ final class RecordsDialog {
         }
         scroll.addView(list, new ScrollView.LayoutParams(MATCH_PARENT, WRAP_CONTENT));
         dialog.addContent(scroll, 12);
-        LinearLayout.LayoutParams params = (LinearLayout.LayoutParams) scroll.getLayoutParams();
-        int maxHeight = activity.getResources().getDisplayMetrics().heightPixels - dp(activity, 190);
-        int wantedHeight = records.size() * dp(activity, 66) + dp(activity, 4);
-        params.height = Math.max(dp(activity, 72), Math.min(wantedHeight, maxHeight));
         dialog.show();
         return dialog;
     }
