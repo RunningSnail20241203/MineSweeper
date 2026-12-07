@@ -36,7 +36,7 @@ final class GamePaletteTest {
         requireContrast(palette, "wrong flag", palette.danger, palette.swatch, 3);
         requireContrast(palette, "exploded mine", palette.shadow, palette.hitMine, 3);
         for (int digit = 1; digit <= 8; digit++) {
-            requireContrast(palette, "number " + digit, palette.numbers[digit], palette.revealed, 3.75);
+            requireContrast(palette, "number " + digit, palette.numbers[digit], palette.revealed, 4.5);
         }
     }
 

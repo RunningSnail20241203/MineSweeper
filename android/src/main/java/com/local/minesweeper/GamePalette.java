@@ -47,8 +47,7 @@ enum GamePalette {
         this.resultShade = resultShade;
         this.resultPanel = resultPanel;
         this.resultStat = resultStat;
-        numbers = new int[] { revealed, 0xff3176a6, 0xff307657, 0xffb65745,
-                0xff7754a9, 0xff976530, 0xff266e70, 0xff483c39, 0xff4f665a };
+        numbers = digits(revealed);
         confetti = new int[] { accent, decor, secondary, danger, text };
     }
 
@@ -69,5 +68,38 @@ enum GamePalette {
     private static int mixChannel(int a, int b, float ratio) {
         int start = a & 255;
         return Math.round(start + ((b & 255) - start) * ratio);
+    }
+
+    private static int[] digits(int background) {
+        int[] anchors = { 0xff3176a6, 0xff307657, 0xffb65745, 0xff7754a9,
+                0xff976530, 0xff266e70, 0xff483c39, 0xff4f665a };
+        int[] colors = new int[anchors.length + 1];
+        colors[0] = background;
+        for (int index = 0; index < anchors.length; index++) colors[index + 1] = legible(anchors[index], background);
+        return colors;
+    }
+
+    private static int legible(int color, int background) {
+        int target = luminance(background) > .5 ? 0xff000000 : 0xffffffff;
+        int result = color;
+        for (int step = 1; step <= 20; step++) {
+            result = mix(color, target, step / 20f);
+            if (contrast(result, background) >= 4.5) break;
+        }
+        return result;
+    }
+
+    private static double contrast(int foreground, int background) {
+        double a = luminance(foreground), b = luminance(background);
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    }
+
+    private static double luminance(int rgb) {
+        return .2126 * channel(rgb >> 16) + .7152 * channel(rgb >> 8) + .0722 * channel(rgb);
+    }
+
+    private static double channel(int bits) {
+        double srgb = (bits & 255) / 255.0;
+        return srgb <= .04045 ? srgb / 12.92 : Math.pow((srgb + .055) / 1.055, 2.4);
     }
 }
