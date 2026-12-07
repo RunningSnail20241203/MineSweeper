@@ -6,6 +6,7 @@ import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
+import java.io.EOFException;
 import java.io.IOException;
 import java.util.ArrayList;
 import java.util.List;
@@ -165,12 +166,18 @@ final class GameRecord {
     }
 
     void addCamera(long time, float cameraZoom, float cameraLeft, float cameraTop) {
-        Camera last = lastCamera();
-        if (last != null && last.time == time) {
-            cameras.set(cameras.size() - 1, new Camera(time, cameraZoom, cameraLeft, cameraTop));
-            return;
-        }
         if (cameras.size() < MAX_CAMERAS) cameras.add(new Camera(time, cameraZoom, cameraLeft, cameraTop));
+    }
+
+    void removeLastCamera() {
+        if (!cameras.isEmpty()) cameras.remove(cameras.size() - 1);
+    }
+
+    // 段界标记与上一条采样完全相同；旧码是均匀采样，不会出现相邻重复，据此区分两种布局。
+    static boolean hasCameraMarker(List<Camera> cameras) {
+        for (int i = 1; i < cameras.size(); i++)
+            if (cameras.get(i).matches(cameras.get(i - 1))) return true;
+        return false;
     }
 
     Camera lastCamera() {
@@ -260,6 +267,8 @@ final class GameRecord {
 
     private static ArrayList<GameRecord> decode(String text, int maxBytes) throws IOException {
         if (text.length() > (long) maxBytes * 2 + 8) throw new IOException("Game code is too large");
+        // 完整码是补齐过的 Base64，长度必为 4 的倍数；对不上说明复制时被截断了。
+        if (text.length() % 4 != 0) throw new IncompleteCodeException();
         byte[] encoded;
         try {
             encoded = Base64.decode(text, Base64.NO_WRAP);
@@ -274,6 +283,8 @@ final class GameRecord {
                 if (bytes.size() + read > maxBytes) throw new IOException("Game code is too large");
                 bytes.write(buffer, 0, read);
             }
+        } catch (EOFException error) {
+            throw new IncompleteCodeException();
         }
         ArrayList<GameRecord> records = new ArrayList<>();
         try (DataInputStream in = new DataInputStream(new ByteArrayInputStream(bytes.toByteArray()))) {
@@ -310,7 +321,7 @@ final class GameRecord {
             previousUnits = units;
             if (move.hasNoGuessSeed) out.writeLong(move.noGuessSeed);
         }
-        ArrayList<Camera> sampled = sampledCameras();
+        ArrayList<Camera> sampled = hasCameraMarker(cameras) ? cameras : sampledCameras();
         writeVarInt(out, sampled.size());
         long previousCameraUnits = 0;
         int previousZoom = 0, previousLeft = 0, previousTop = 0;
@@ -392,6 +403,12 @@ final class GameRecord {
         return (value >>> 1) ^ -(value & 1);
     }
 
+    static final class IncompleteCodeException extends IOException {
+        IncompleteCodeException() {
+            super("Incomplete game code");
+        }
+    }
+
     static final class Move {
         final boolean flag;
         final int cell;
@@ -426,6 +443,10 @@ final class GameRecord {
             this.zoom = zoom;
             this.left = left;
             this.top = top;
+        }
+
+        boolean matches(Camera other) {
+            return time == other.time && zoom == other.zoom && left == other.left && top == other.top;
         }
     }
 }

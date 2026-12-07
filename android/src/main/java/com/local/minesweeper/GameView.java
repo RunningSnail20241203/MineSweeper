@@ -60,7 +60,6 @@ final class GameView extends View {
     private static final long FLAG_HOLD_MILLIS = 320;
     private static final int REVEAL_ANIMATION_MILLIS = 110;
     private static final int PLAYBACK_TAP_MILLIS = 420;
-    private static final int CAMERA_SAMPLE_INTERVAL_MILLIS = 32;
     // Gaps longer than this mean the recorded camera was idle, so playback holds instead of drifting.
     private static final long CAMERA_EASE_MAX_MILLIS = 300;
     private static final float PLAYBACK_TRACK_LEFT = 24, PLAYBACK_TRACK_RIGHT = 376;
@@ -111,14 +110,16 @@ final class GameView extends View {
     private ArrayList<GameRecord.Camera> playbackCameras;
     private int playbackIndex, playbackCameraIndex;
     private long playbackBase, playbackPausedAt, playbackSuspendAt, playbackTapAt, playbackLocateAt;
-    private boolean playbackPaused, playbackCameraMoving, playbackTapFlag;
+    private boolean playbackPaused, playbackCameraMoving, playbackCameraMarked, playbackTapFlag;
     private int playbackTapCell = -1;
     private GameRecord playbackRecord;
     private byte[] playbackLayout;
     private int playbackLayoutMove = -1, pendingSeek = -1, seekIndex = -1;
     private boolean seeking, locating;
     // Playback timestamps use a clock that starts when the board appears, not the first move.
-    private long lastCameraSampleAt, recordAccumulated, recordStarted, playbackReturnRecordTime;
+    private long recordAccumulated, recordStarted, playbackReturnRecordTime;
+    private boolean cameraSegmentOpen;
+    private GameRecord.Camera cameraSegmentStart;
     private Minefield playbackReturnField;
     private Random playbackReturnRandom;
     private long playbackReturnElapsed;
@@ -196,13 +197,8 @@ final class GameView extends View {
                 pinchX = pointX;
                 pinchY = pointY;
                 constrainPan();
-                recordCamera(false);
                 invalidate();
                 return true;
-            }
-
-            @Override public void onScaleEnd(ScaleGestureDetector event) {
-                recordCamera(true);
             }
         });
         pinch.setQuickScaleEnabled(false);
@@ -926,6 +922,7 @@ final class GameView extends View {
             boardGesture = scene == Scene.BOARD && !replaying && armedHit == null && gameArea.contains(x, y);
             dragging = false;
             if (boardGesture) {
+                beginCameraSegment();
                 fitAt = 0;
                 dragLeft = left;
                 dragTop = top;
@@ -976,7 +973,6 @@ final class GameView extends View {
                 left = dragLeft + dx;
                 top = dragTop + dy;
                 constrainPan();
-                recordCamera(false);
             }
             invalidate();
             return true;
@@ -997,7 +993,7 @@ final class GameView extends View {
             armedHit = null;
             boolean stationary = !dragging && !outsideTapSlop(x, y);
             stopPress();
-            if (boardGesture) recordCamera(true);
+            if (boardGesture) endCameraSegment();
             boardGesture = false;
             if (stationary && widget != null && widget.bounds.contains(x, y)) {
                 performClick();
@@ -1017,7 +1013,7 @@ final class GameView extends View {
                 invalidate();
                 return true;
             }
-            if (boardGesture) recordCamera(true);
+            if (boardGesture) endCameraSegment();
             boardGesture = false;
             armedHit = null;
             stopPress();
@@ -1126,7 +1122,7 @@ final class GameView extends View {
     private float fitTop() { return gameArea.centerY() - unit * field.rows / 2; }
 
     private void startFit() {
-        recordCameraSample();
+        beginCameraSegment();
         fitAt = SystemClock.uptimeMillis();
         fitFromZoom = zoom;
         fitFromX = left;
@@ -1141,7 +1137,8 @@ final class GameView extends View {
         top = fitFromY + (fitTop() - fitFromY) * t;
         if (t >= 1) {
             fitAt = 0;
-            recordCameraSample();
+            if (!cameraSegmentOpen) beginCameraSegment();
+            endCameraSegment();
         }
     }
 
@@ -1150,20 +1147,34 @@ final class GameView extends View {
         top = clamp(top, gameArea.top + 18 - unit * zoom * field.rows, gameArea.bottom - 18);
     }
 
-    private void recordCamera(boolean force) {
+    // 相机按手势分段：按下时记段首，抬起时记段尾并追加一条与段尾相同的段界采样。
+    // 回放据此在段内两个端点之间补间，段与段之间直接落位；旧码没有段界采样，仍走向时间阈值。
+    private void beginCameraSegment() {
+        if (cameraSegmentOpen) endCameraSegment();
         if (!canRecordCamera()) return;
-        long now = SystemClock.uptimeMillis();
-        if (!force && now - lastCameraSampleAt < CAMERA_SAMPLE_INTERVAL_MILLIS) return;
-        GameRecord.Camera last = currentRecord.lastCamera();
-        if (last != null && Math.abs(last.zoom - zoom) < .001f && Math.abs(last.left - left) < .5f
-                && Math.abs(last.top - top) < .5f) return;
-        recordCameraSample();
+        int before = currentRecord.cameras.size();
+        currentRecord.addCamera(recordTime(SystemClock.uptimeMillis()), zoom, left, top);
+        if (currentRecord.cameras.size() == before) return;
+        cameraSegmentStart = currentRecord.lastCamera();
+        cameraSegmentOpen = true;
     }
 
-    private void recordCameraSample() {
-        if (!canRecordCamera()) return;
-        lastCameraSampleAt = SystemClock.uptimeMillis();
-        currentRecord.addCamera(recordTime(lastCameraSampleAt), zoom, left, top);
+    private void endCameraSegment() {
+        if (!cameraSegmentOpen) return;
+        cameraSegmentOpen = false;
+        GameRecord.Camera start = cameraSegmentStart;
+        cameraSegmentStart = null;
+        if (currentRecord == null || start == null) return;
+        boolean startIsLast = currentRecord.lastCamera() == start;
+        boolean moved = Math.abs(start.zoom - zoom) >= .001f || Math.abs(start.left - left) >= .5f
+                || Math.abs(start.top - top) >= .5f;
+        if (!canRecordCamera() || !moved) {
+            if (startIsLast) currentRecord.removeLastCamera();
+            return;
+        }
+        long time = recordTime(SystemClock.uptimeMillis());
+        currentRecord.addCamera(time, zoom, left, top);
+        currentRecord.addCamera(time, zoom, left, top);
     }
 
     private boolean canRecordCamera() {
@@ -1265,6 +1276,8 @@ final class GameView extends View {
         dialog.show("播放", () -> {
             try {
                 startPlayback(GameRecord.decodeCode(input.getText().toString()));
+            } catch (GameRecord.IncompleteCodeException error) {
+                Toast.makeText(activity, "扫雷码不完整", Toast.LENGTH_SHORT).show();
             } catch (IOException | RuntimeException error) {
                 Toast.makeText(activity, "扫雷码无效", Toast.LENGTH_SHORT).show();
             }
@@ -1332,6 +1345,7 @@ final class GameView extends View {
         activeUntil = entranceAt == 0 ? 0 : entranceAt + 535;
         playbackMoves = record.moves;
         playbackCameras = record.cameras;
+        playbackCameraMarked = GameRecord.hasCameraMarker(record.cameras);
         playbackIndex = 0;
         playbackCameraIndex = 0;
         playbackCameraMoving = false;
@@ -1348,7 +1362,6 @@ final class GameView extends View {
         seeking = locating = false;
         playbackTrack.set(PLAYBACK_TRACK_LEFT, height - PLAYBACK_TRACK_BOTTOM_OFFSET - PLAYBACK_TRACK_TAP,
                 PLAYBACK_TRACK_RIGHT, height - PLAYBACK_TRACK_BOTTOM_OFFSET + PLAYBACK_TRACK_TAP);
-        lastCameraSampleAt = 0;
         long playbackStart = SystemClock.uptimeMillis();
         transition(Scene.BOARD);
         invalidate();
@@ -1388,6 +1401,7 @@ final class GameView extends View {
         replaying = false;
         playbackMoves = null;
         playbackCameras = null;
+        playbackCameraMarked = false;
         playbackIndex = 0;
         playbackCameraIndex = 0;
         playbackCameraMoving = false;
@@ -1455,7 +1469,10 @@ final class GameView extends View {
             return;
         }
         GameRecord.Camera to = playbackCameras.get(playbackCameraIndex + 1);
-        if (to.time - from.time > CAMERA_EASE_MAX_MILLIS) {
+        boolean hold = playbackCameraMarked
+                ? isCameraMarker(playbackCameraIndex) || isCameraMarker(playbackCameraIndex + 1)
+                : to.time - from.time > CAMERA_EASE_MAX_MILLIS;
+        if (hold) {
             applyPlaybackCamera(from);
             return;
         }
@@ -1470,6 +1487,12 @@ final class GameView extends View {
         zoom = camera.zoom;
         left = camera.left;
         top = camera.top;
+    }
+
+    // 段界采样与上一条完全相同，代表一次手势结束；段外的位置不做补间。
+    private boolean isCameraMarker(int index) {
+        if (index <= 0 || index >= playbackCameras.size()) return false;
+        return playbackCameras.get(index).matches(playbackCameras.get(index - 1));
     }
 
     private long nextPlaybackCameraDelay(long now) {
@@ -1702,6 +1725,8 @@ final class GameView extends View {
         records.add(0, record);
         while (records.size() > GameRecord.MAX_RECORDS) records.remove(records.size() - 1);
         currentRecord = record;
+        cameraSegmentOpen = false;
+        cameraSegmentStart = null;
         preferences.edit().putLong(CURRENT_RECORD_KEY, record.id).apply();
     }
 
@@ -1767,6 +1792,7 @@ final class GameView extends View {
         stopPress();
         armedHit = null;
         hits.clear();
+        endCameraSegment();
         boardGesture = false;
         previous = togglesResult ? null : scene;
         boardFadeIn = false;
@@ -1943,6 +1969,7 @@ final class GameView extends View {
         removeCallbacks(playbackStep);
         long now = SystemClock.uptimeMillis();
         if (replaying && !playbackPaused && playbackSuspendAt == 0) playbackSuspendAt = now;
+        endCameraSegment();
         pauseRecordClock(now);
         stopPress();
         cancelGeneration();
