@@ -604,10 +604,16 @@ final class GameView extends View {
         }
     }
 
+    // 踩雷后错标的旗子按翻开处理，露出下面的数字或空白；标对的旗子保持覆盖，不露出雷。
+    private boolean wrongFlag(int cell) {
+        return field.state == Minefield.LOST && field.cells[cell] == Minefield.FLAGGED
+                && field.numbers[cell] != Minefield.MINE;
+    }
+
     private int overviewColor(int cell) {
         if (cell == field.exploded) return palette.danger;
-        if (field.cells[cell] == Minefield.FLAGGED)
-            return field.state == Minefield.LOST && field.numbers[cell] != Minefield.MINE ? palette.danger : palette.accent;
+        if (wrongFlag(cell)) return palette.revealed;
+        if (field.cells[cell] == Minefield.FLAGGED) return palette.accent;
         if (field.state == Minefield.LOST && field.numbers[cell] == Minefield.MINE) return palette.muted;
         return field.cells[cell] == Minefield.OPEN ? palette.revealed : palette.swatch;
     }
@@ -656,12 +662,13 @@ final class GameView extends View {
                     entrance = progress(anim, 158);
                 }
                 long revealedAt = reveals.length == 0 ? 0 : reveals[cell];
-                float open = field.cells[cell] == Minefield.OPEN ?
+                float open = field.cells[cell] == Minefield.OPEN || wrongFlag(cell) ?
                         (revealedAt == 0 ? 1 : ease(progress(now - revealedAt, 91))) : 0;
                 float flash = revealedAt == 0 || now < revealedAt ? 0 :
                         (1 - progress(now - revealedAt, REVEAL_ANIMATION_MILLIS)) * progress(now - revealedAt, 25);
                 boolean hit = field.exploded == cell && field.state == Minefield.LOST;
-                boolean mine = hit || (mineAmount > 0 && field.numbers[cell] == Minefield.MINE);
+                boolean mine = hit || (mineAmount > 0 && field.numbers[cell] == Minefield.MINE
+                        && field.cells[cell] != Minefield.FLAGGED);
                 int fill = mix(palette.swatch, palette.revealed, open);
                 if (mine) fill = hit ? palette.hitMine : mix(palette.swatch, palette.revealed, mineAmount);
                 if (flash > 0) fill = mix(fill, palette.accent, flash * .47f);
@@ -771,7 +778,19 @@ final class GameView extends View {
         long flaggedAt = flags.length == 0 ? 0 : flags[cell];
         long age = flaggedAt == 0 ? Long.MAX_VALUE : now - flaggedAt;
         boolean planted = field.cells[cell] == Minefield.FLAGGED;
-        if (planted || age < 170) {
+        if (wrongFlag(cell)) {
+            int number = field.numbers[cell];
+            if (size >= 9 && open > 0 && number > 0)
+                text(canvas, NUMBER_TEXT[number], x - .06f * size, y + .18f * size, size * .42f,
+                        color(palette.numbers[number], open), true, true);
+            if (size >= 12 || (palette == GamePalette.CANDY && size >= 9)) {
+                flag(canvas, x + .26f * size, y - .26f * size, .40f * size, palette.shadow);
+                flag(canvas, x + .26f * size, y - .26f * size, .34f * size, palette.danger);
+            } else {
+                circle(canvas, x + .26f * size, y - .26f * size, Math.max(.8f, .14f * size), palette.shadow);
+                circle(canvas, x + .26f * size, y - .26f * size, Math.max(.6f, .10f * size), palette.danger);
+            }
+        } else if (planted || age < 170) {
             float opacity = planted ? 1 : 1 - ease(progress(age, 170));
             float shift = 0, scale = planted ? 1 : .18f + .82f * opacity;
             if (planted && age < 235) {
