@@ -165,6 +165,10 @@ final class GameRecord {
         if (moves.size() < MAX_MOVES) moves.add(new Move(flag, cell, time, noGuessSeed));
     }
 
+    void removeLastMove() {
+        if (!moves.isEmpty()) moves.remove(moves.size() - 1);
+    }
+
     void addCamera(long time, float cameraZoom, float cameraLeft, float cameraTop) {
         if (cameras.size() < MAX_CAMERAS) cameras.add(new Camera(time, cameraZoom, cameraLeft, cameraTop));
     }

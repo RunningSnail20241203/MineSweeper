@@ -55,6 +55,16 @@ final class Minefield {
         return Math.max(1, Math.min(99, (mines * 100 + size / 2) / size));
     }
 
+    // 系数按中级给 1 次、高级给 2 次标定，初级同尺寸的自定义盘因此落在 0。
+    static int undoReward(int preset, int columns, int rows, int mines, int mineRate) {
+        if (preset == 0) return 0;
+        if (preset == 1) return 1;
+        if (preset == 2) return 2;
+        int rate = mineRate >= 1 && mineRate <= 99 ? mineRate : rateForMines(columns, rows, mines);
+        double reward = Math.sqrt((double) columns * rows) * (1 + rate / 50.0) / 15;
+        return Math.max(0, Math.min(5, (int) Math.floor(reward)));
+    }
+
     int[] neighborOffsets(int cell) {
         int x = cell % columns;
         int edges = 0;
@@ -139,6 +149,17 @@ final class Minefield {
             flags = mines;
         }
         return true;
+    }
+
+    void undoReveal(int[] revealed, int openedBefore) {
+        if (state != LOST) return;
+        for (int cell : revealed) {
+            if (cell < 0 || cell >= cells.length || cells[cell] != OPEN) continue;
+            cells[cell] = COVERED;
+        }
+        opened = Math.max(0, Math.min(openedBefore, cells.length - mines));
+        exploded = -1;
+        state = PLAYING;
     }
 
     private void place(int first, Random random) {

@@ -31,13 +31,17 @@ import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
 import android.view.accessibility.AccessibilityNodeProvider;
 import android.widget.Button;
+import android.widget.LinearLayout;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.DataInputStream;
 import java.io.DataOutputStream;
 import java.io.IOException;
+import java.text.SimpleDateFormat;
 import java.util.ArrayList;
+import java.util.Date;
+import java.util.Locale;
 import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
@@ -54,6 +58,8 @@ final class GameView extends View {
     private static final String PALETTE_KEY = "palette";
     private static final String RECORDS_KEY = "records";
     private static final String CURRENT_RECORD_KEY = "currentRecord";
+    private static final String UNDO_STOCK_KEY = "undoStock";
+    private static final String UNDO_DAY_KEY = "undoDay";
     private static final String[] NUMBER_TEXT = { "", "1", "2", "3", "4", "5", "6", "7", "8" };
     static final String[] LEVELS = { "初级", "中级", "高级", "自定义" };
     private static final int[][] PRESETS = { {9, 11, 10}, {14, 17, 40}, {20, 24, 99} };
@@ -110,6 +116,9 @@ final class GameView extends View {
     private boolean noGuess, flagTool, running, mixingInput, boardFadeIn;
     private Minefield field;
     private GameRecord currentRecord;
+    private int undoStock, undoReward, undoOpened;
+    private int[] undoCells;
+    private boolean undoReady, dailyUndoDue;
     private boolean replaying;
     private ArrayList<GameRecord.Move> playbackMoves;
     private ArrayList<GameRecord.Camera> playbackCameras;
@@ -166,6 +175,8 @@ final class GameView extends View {
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
         audio.setPalette(palette);
+        undoStock = preferences.getInt(UNDO_STOCK_KEY, 0);
+        refreshDailyUndo();
         try {
             records.addAll(GameRecord.decodeList(preferences.getString(RECORDS_KEY, null)));
         } catch (IOException | RuntimeException error) {
@@ -815,12 +826,14 @@ final class GameView extends View {
 
     private void drawResult(Canvas canvas, long now, boolean interactive) {
         boolean won = field.state == Minefield.WON;
+        boolean lost = !won && !replaying;
         long age = now - sceneAt;
         int accent = won ? palette.accent : palette.danger;
         float phase = progress(age, 305);
         float enter = ease(phase);
         canvas.drawColor(color(palette.resultShade, .86f * enter));
-        float panelHeight = 464;
+        boolean rewardVisible = won && !replaying && undoReward > 0;
+        float panelHeight = lost || rewardVisible ? 512 : 464;
         float y = Math.max(26, (height - panelHeight) / 2) + 44 * (1 - enter);
         int layer = canvas.saveLayerAlpha(0, 0, WIDTH, height, (int)(enter * 255));
         round(canvas, 18, y, 382, y + panelHeight, 28, palette.resultPanel);
@@ -850,6 +863,20 @@ final class GameView extends View {
                     copyAction);
             button(canvas, palette, 199, y + 400, 365, y + 443, "查看棋盘", false, actionsEnabled, 14,
                     this::showBoard);
+        }
+        if (lost) {
+            boolean undoEnabled = actionsEnabled && undoStock > 0 && undoCells != null;
+            String undoLabel = undoCells == null ? "悔棋 · 本局不可用"
+                    : undoStock <= 0 ? "悔棋 · 剩 0 次" : "悔棋 · 剩 " + undoStock + " 次";
+            int undoLayer = canvas.saveLayerAlpha(0, 0, WIDTH, height, undoEnabled ? 255 : 130);
+            button(canvas, palette, 35, y + 452, 365, y + 495, undoLabel, false, undoEnabled,
+                    this::undoFromResult);
+            canvas.restoreToCount(undoLayer);
+        } else if (rewardVisible) {
+            float amount = ease(progress(age - 520, 190));
+            round(canvas, 105, y + 452, 295, y + 492, 18, color(palette.panel, amount));
+            text(canvas, "通关奖励 · 悔棋 +" + undoReward, WIDTH / 2, y + 477, 14,
+                    color(palette.accent, amount), true, true);
         }
         canvas.restoreToCount(layer);
     }
@@ -1790,6 +1817,9 @@ final class GameView extends View {
         accumulated = started = 0;
         startRecordClock(SystemClock.uptimeMillis());
         flagTool = false;
+        undoReady = false;
+        undoCells = null;
+        undoReward = 0;
         entranceAt = largeBoard() ? 0 : SystemClock.uptimeMillis();
         activeUntil = entranceAt == 0 ? 0 : entranceAt + 535;
         boolean retry = scene == Scene.RESULT;
@@ -1889,6 +1919,7 @@ final class GameView extends View {
         else pauseRecordClock(sceneAt);
         setContentDescription(appName + (next == Scene.HOME ? "，选择模式和难度" :
                 next == Scene.RESULT ? "结算" : "棋盘"));
+        if (next == Scene.HOME && dailyUndoDue) postDelayed(this::showDailyUndoDialog, 320);
         invalidate();
     }
 
@@ -1905,6 +1936,7 @@ final class GameView extends View {
         }
         changed.clear();
         boolean ready = field.state == Minefield.READY;
+        int openedBefore = field.opened;
         if (!(flag ? field.flag(cell, changed) : field.reveal(cell, random, verifiedLayout, changed))) return false;
         long now = SystemClock.uptimeMillis();
         if (ready && field.state == Minefield.PLAYING) started = now;
@@ -1917,6 +1949,7 @@ final class GameView extends View {
         } else {
             long end = reveals.length == 0 ? now : animateReveal(cell, now);
             if (field.state == Minefield.LOST) {
+                if (!replaying) rememberUndo(openedBefore);
                 audio.stopReveal();
                 audio.play(GameAudio.Effect.MINE);
                 explosionAt = now;
@@ -1929,6 +1962,7 @@ final class GameView extends View {
                 pauseClock();
                 resultAt = Math.max(end, now + 145);
                 activeUntil = Math.max(activeUntil, resultAt);
+                if (!replaying && field.state == Minefield.WON) grantUndoReward();
             }
         }
         if (!replaying && currentRecord != null && currentRecord.matches(field)) {
@@ -1941,6 +1975,77 @@ final class GameView extends View {
         save();
         invalidate();
         return true;
+    }
+
+    private void rememberUndo(int openedBefore) {
+        undoCells = new int[changed.size()];
+        for (int i = 0; i < undoCells.length; i++) undoCells[i] = changed.get(i);
+        undoOpened = openedBefore;
+        undoReady = true;
+    }
+
+    private void grantUndoReward() {
+        undoReward = Minefield.undoReward(field.preset, field.columns, field.rows, field.mines, field.mineRate);
+        if (undoReward <= 0) return;
+        undoStock += undoReward;
+        preferences.edit().putInt(UNDO_STOCK_KEY, undoStock).apply();
+    }
+
+    private void undoFromResult() {
+        if (replaying || scene != Scene.RESULT || field == null || field.state != Minefield.LOST) return;
+        if (!undoReady || undoCells == null || undoStock <= 0) return;
+        field.undoReveal(undoCells, undoOpened);
+        for (int cell : undoCells) {
+            if (cell < 0 || cell >= reveals.length) continue;
+            reveals[cell] = 0;
+            flags[cell] = 0;
+        }
+        undoReady = false;
+        undoCells = null;
+        undoStock--;
+        undoReward = 0;
+        preferences.edit().putInt(UNDO_STOCK_KEY, undoStock).apply();
+        explosionAt = 0;
+        resultAt = 0;
+        if (currentRecord != null && currentRecord.matches(field)) currentRecord.removeLastMove();
+        started = SystemClock.uptimeMillis();
+        audio.play(GameAudio.Effect.BUTTON);
+        updateOverview();
+        transition(Scene.BOARD);
+        save();
+        invalidate();
+    }
+
+    private void refreshDailyUndo() {
+        String today = undoDayKey();
+        if (today.equals(preferences.getString(UNDO_DAY_KEY, null))) return;
+        undoStock++;
+        preferences.edit().putInt(UNDO_STOCK_KEY, undoStock).putString(UNDO_DAY_KEY, today).apply();
+        dailyUndoDue = true;
+        if (scene == Scene.HOME) postDelayed(this::showDailyUndoDialog, 320);
+    }
+
+    private void showDailyUndoDialog() {
+        if (!dailyUndoDue || scene != Scene.HOME || activity.isFinishing()) return;
+        dailyUndoDue = false;
+        dismissGameDialog();
+        GameDialog dialog = new GameDialog(activity, audio, palette, "每日悔棋");
+        dialog.addContent(GameDialog.text(activity,
+                "今天的免费悔棋 +1 次，现在共有 " + undoStock + " 次。", 15, palette.text, false), 12);
+        dialog.addContent(GameDialog.text(activity,
+                "踩到地雷后，可以在结算页悔棋一次，继续这一局。", 14, palette.muted, false), 6);
+        LinearLayout actions = new LinearLayout(activity);
+        dialog.addContent(actions, 18);
+        dialog.addButton(actions, "知道了", true, dialog::dismiss);
+        gameDialog = dialog;
+        dialog.setOnDismissListener(() -> {
+            if (gameDialog == dialog) gameDialog = null;
+        });
+        dialog.show();
+    }
+
+    private static String undoDayKey() {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date());
     }
 
     private long animateReveal(int cell, long now) {
@@ -2034,6 +2139,7 @@ final class GameView extends View {
         running = true;
         woodlandBackdrop.setRunning(true);
         candyBackdrop.setRunning(true);
+        refreshDailyUndo();
         long now = SystemClock.uptimeMillis();
         if (scene == Scene.BOARD && field != null && field.state == Minefield.PLAYING && started == 0
                 && (!replaying || !playbackPaused)) started = now;
@@ -2122,6 +2228,13 @@ final class GameView extends View {
                 output.writeInt(SAVE_VERSION);
                 output.writeLong(elapsed(SystemClock.uptimeMillis()));
                 field.write(output);
+                boolean undoStored = undoReady && undoCells != null;
+                output.writeBoolean(undoStored);
+                if (undoStored) {
+                    output.writeInt(undoOpened);
+                    output.writeInt(undoCells.length);
+                    for (int cell : undoCells) output.writeInt(cell);
+                }
             }
             editor.putString("board", Base64.encodeToString(bytes.toByteArray(), Base64.NO_WRAP));
         } catch (IOException error) {
@@ -2139,6 +2252,22 @@ final class GameView extends View {
             field = Minefield.read(input);
             accumulated = Math.max(0, savedTime);
             prepareBoard();
+            undoReady = false;
+            undoCells = null;
+            if (input.available() > 0 && input.readBoolean()) {
+                int openedBefore = input.readInt();
+                int count = input.readInt();
+                if (count < 0 || count > field.cells.length) throw new IOException("Invalid undo state");
+                int[] cells = new int[count];
+                for (int i = 0; i < count; i++) {
+                    int cell = input.readInt();
+                    if (cell < 0 || cell >= field.cells.length) throw new IOException("Invalid undo cell");
+                    cells[i] = cell;
+                }
+                undoOpened = openedBefore;
+                undoCells = cells;
+                undoReady = field.state == Minefield.LOST;
+            }
         } catch (IOException | IllegalArgumentException error) {
             android.util.Log.w("MineSweeper", "Failed to load board", error);
         }
