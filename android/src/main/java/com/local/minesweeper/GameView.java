@@ -26,6 +26,7 @@ import android.view.HapticFeedbackConstants;
 import android.view.MotionEvent;
 import android.view.ScaleGestureDetector;
 import android.view.View;
+import android.view.ViewConfiguration;
 import android.view.accessibility.AccessibilityEvent;
 import android.view.accessibility.AccessibilityManager;
 import android.view.accessibility.AccessibilityNodeInfo;
@@ -140,6 +141,9 @@ final class GameView extends View {
     private int playbackReturnSelection;
     private boolean playbackReturnNoGuess, playbackReturnFlagTool;
     private long accumulated, started, entranceAt, resultAt, explosionAt, activeUntil, generationVersion, toolAt;
+    // 插旗模式下第二次落在同一数字格才翻开，条件与批量标雷互斥，因此首击无需延迟。
+    private int doubleTapCell = -1;
+    private long doubleTapAt;
     private long[] reveals = new long[0], flags = new long[0];
     private byte[] entryRings = new byte[0];
     private Bitmap overview;
@@ -458,7 +462,7 @@ final class GameView extends View {
             button(canvas, palette, 155, height - 95, 281, height - 43, "插旗", flagTool, interactive,
                     () -> chooseTool(true));
             button(canvas, palette, 291, height - 95, 380, height - 43, "全盘", false, interactive, this::startFit);
-            text(canvas, flagTool ? "插旗模式 · 点数字批量标雷" : "翻格模式 · 长按插旗 · 双指缩放",
+            text(canvas, flagTool ? "插旗模式 · 点数字批量标雷 · 双击翻开" : "翻格模式 · 长按插旗 · 双指缩放",
                     WIDTH / 2, height - 20, 13, flagTool ? palette.accent : palette.muted, flagTool, true);
         }
         if (generation != null || generationNote != null) {
@@ -1143,7 +1147,13 @@ final class GameView extends View {
                 widget.action.run();
             } else if (stationary && !replaying && cell >= 0 && scene == Scene.BOARD && cellAt(x, y) == cell) {
                 performClick();
-                if (!move || !applyMove(cell, flag, null)) audio.play(GameAudio.Effect.CELL_TAP);
+                long tapAt = SystemClock.uptimeMillis();
+                boolean chord = move && flagTool && cell == doubleTapCell
+                        && tapAt - doubleTapAt <= ViewConfiguration.getDoubleTapTimeout()
+                        && field.canReveal(cell);
+                doubleTapCell = flagTool && !chord ? cell : -1;
+                doubleTapAt = tapAt;
+                if (!move || !applyMove(cell, chord ? false : flag, null)) audio.play(GameAudio.Effect.CELL_TAP);
             } else if (stationary && scene == Scene.SPLASH) transition(Scene.HOME);
             invalidate();
             return true;
@@ -1226,6 +1236,7 @@ final class GameView extends View {
         if (!moveArmed || dragging || scene != Scene.BOARD || generation != null || !field.canFlag(pressed)) return;
         int cell = pressed;
         stopPress();
+        doubleTapCell = -1;
         performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         applyMove(cell, true, null);
     }
@@ -1244,6 +1255,7 @@ final class GameView extends View {
     private void chooseTool(boolean flag) {
         if (flagTool == flag) return;
         flagTool = flag;
+        doubleTapCell = -1;
         toolAt = SystemClock.uptimeMillis();
         activeUntil = Math.max(activeUntil, toolAt + 180);
         invalidate();
@@ -1817,6 +1829,7 @@ final class GameView extends View {
         accumulated = started = 0;
         startRecordClock(SystemClock.uptimeMillis());
         flagTool = false;
+        doubleTapCell = -1;
         undoReady = false;
         undoCells = null;
         undoReward = 0;
