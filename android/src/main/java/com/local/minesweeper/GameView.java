@@ -1150,6 +1150,7 @@ final class GameView extends View {
                 long tapAt = SystemClock.uptimeMillis();
                 boolean chord = move && flagTool && cell == doubleTapCell
                         && tapAt - doubleTapAt <= ViewConfiguration.getDoubleTapTimeout()
+                        && field.cells[cell] == Minefield.OPEN
                         && field.canReveal(cell);
                 doubleTapCell = flagTool && !chord ? cell : -1;
                 doubleTapAt = tapAt;
