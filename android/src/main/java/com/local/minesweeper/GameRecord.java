@@ -15,7 +15,9 @@ import java.util.zip.InflaterInputStream;
 
 final class GameRecord {
     static final int MAX_RECORDS = 10;
-    private static final int VERSION = 3;
+    private static final int VERSION = 4;
+    private static final int COMPACT_VERSION = 3;
+    private static final int MAX_UNDO_COUNT = 100_000;
     private static final int LEGACY_VERSION = 1;
     private static final long LEGACY_MOVE_DELAY = 240;
     private static final long MAX_EVENT_TIME = 30L * 24 * 60 * 60 * 1000;
@@ -38,6 +40,7 @@ final class GameRecord {
     final ArrayList<Camera> cameras = new ArrayList<>();
     long elapsed;
     int state = Minefield.READY;
+    int undoCount;
 
     GameRecord(long id, long seed, int columns, int rows, int mines, int preset, int mineRate, boolean noGuess) {
         this.id = id;
@@ -52,7 +55,7 @@ final class GameRecord {
     }
 
     private GameRecord(DataInputStream in, int version) throws IOException {
-        if (version == VERSION) {
+        if (version >= COMPACT_VERSION) {
             id = in.readLong();
             created = id;
             seed = in.readLong();
@@ -64,6 +67,7 @@ final class GameRecord {
             noGuess = (in.readUnsignedByte() & 1) != 0;
             elapsed = readVarLong(in);
             state = in.readUnsignedByte();
+            undoCount = version >= VERSION ? readVarInt(in) : 0;
         } else {
             id = in.readLong();
             created = in.readLong();
@@ -76,16 +80,18 @@ final class GameRecord {
             noGuess = in.readBoolean();
             elapsed = in.readLong();
             state = in.readInt();
+            undoCount = 0;
         }
         int min = preset == 3 ? Minefield.MIN_CUSTOM_SIZE : 5;
         int max = preset == 3 ? Minefield.MAX_CUSTOM_SIZE : 100;
         if (preset < 0 || preset > 3 || columns < min || columns > max || rows < min || rows > max
                 || mineRate < 0 || mineRate > 99 || elapsed < 0
-                || state < Minefield.READY || state > Minefield.LOST)
+                || state < Minefield.READY || state > Minefield.LOST
+                || undoCount < 0 || undoCount > MAX_UNDO_COUNT)
             throw new IOException("Invalid game record");
         int cells = columns * rows;
         if (mines < 1 || mines >= cells) throw new IOException("Invalid game record");
-        if (version == VERSION) readCompactBody(in, cells);
+        if (version >= COMPACT_VERSION) readCompactBody(in, cells);
         else readLegacyBody(in, version, cells);
     }
 
@@ -197,6 +203,16 @@ final class GameRecord {
     boolean matches(Minefield field) {
         return field != null && columns == field.columns && rows == field.rows && mines == field.mines
                 && preset == field.preset && noGuess == field.noGuess && mineRate == field.mineRate;
+    }
+
+    GameRecord copyWithId(long newId) {
+        GameRecord copy = new GameRecord(newId, seed, columns, rows, mines, preset, mineRate, noGuess);
+        copy.elapsed = elapsed;
+        copy.state = state;
+        copy.undoCount = undoCount;
+        copy.moves.addAll(moves);
+        copy.cameras.addAll(cameras);
+        return copy;
     }
 
     String code() {
@@ -313,6 +329,7 @@ final class GameRecord {
         out.writeByte(noGuess ? 1 : 0);
         writeVarLong(out, elapsed);
         out.writeByte(state);
+        writeVarInt(out, undoCount);
         writeVarInt(out, moves.size());
         int previousCell = 0;
         long previousUnits = 0;

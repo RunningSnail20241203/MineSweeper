@@ -53,6 +53,9 @@ android {
             java.srcDir '../src/main/java'
             res.srcDir '../src/main/res'
         }
+        debug {
+            res.srcDir '../src/debug/res'
+        }
     }
 }
 
