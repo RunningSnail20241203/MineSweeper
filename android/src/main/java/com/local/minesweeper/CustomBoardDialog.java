@@ -32,8 +32,12 @@ final class CustomBoardDialog {
         void apply(int columns, int rows, int rate);
     }
 
+    interface BestTime {
+        long best(int columns, int rows, int rate);
+    }
+
     static GameDialog show(Activity activity, GameAudio audio, GamePalette palette, int columns, int rows, int rate,
-                           boolean noGuess, OnApply onApply) {
+                           boolean noGuess, BestTime bestTime, OnApply onApply) {
         GameDialog dialog = new GameDialog(activity, audio, palette, "自定义棋盘");
         LinearLayout columnsRow = new LinearLayout(activity);
         columnsRow.setOrientation(LinearLayout.HORIZONTAL);
@@ -48,6 +52,9 @@ final class CustomBoardDialog {
         TextView preview = text(activity, "", 15, palette.text, true);
         preview.setGravity(Gravity.CENTER);
         dialog.addContent(preview, 12);
+        TextView best = text(activity, "", 14, palette.accent, false);
+        best.setGravity(Gravity.CENTER);
+        dialog.addContent(best, 6);
         TextView warning = text(activity, "", 13, palette.accent, false);
         if (noGuess) {
             warning.setGravity(Gravity.CENTER);
@@ -59,6 +66,9 @@ final class CustomBoardDialog {
             int cells = width * height;
             int mines = Minefield.minesForRate(width, height, percent);
             preview.setText("实际 " + mines + " 雷 · 难度参考 " + estimatedDifficulty(cells, mines));
+            long bestElapsed = bestTime == null ? -1 : bestTime.best(width, height, percent);
+            best.setText(bestElapsed >= 0 ? "最佳 " + GameView.timeText(bestElapsed) : "无记录");
+            best.setTextColor(bestElapsed >= 0 ? palette.accent : palette.muted);
             if (noGuess) {
                 String message = null;
                 if (cells - mines > 1) {

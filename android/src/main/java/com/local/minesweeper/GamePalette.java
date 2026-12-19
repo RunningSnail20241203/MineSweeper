@@ -8,11 +8,16 @@ enum GamePalette {
     PINE("树林", 0xff496b35, 0xff263d21, 0xff52613a, 0xff344a2b, 0xff3d572f,
             0xff708853, 0xfffff4d3, 0xffdce9b8, 0xffffd78b, 0xffe6eac2,
             0xffecc278, 0xffcce09a, 0xffdfeab1, 0xffffa58c,
-            0xff263f23, 0xff587446, 0xf2364d2e, 0xff14230f, 0xff30442a, 0xff394f2d);
+            0xff263f23, 0xff587446, 0xf2364d2e, 0xff14230f, 0xff30442a, 0xff394f2d),
+    CANDY("糖果", 0xff83cff4, 0xff8ad0f2, 0xff67bde9, 0xffbce1f4, 0xffa9d7f2,
+            0xff5898c3, 0xff153856, 0xff204567, 0xff734411, 0xffc5e4f3,
+            0xff704317, 0xffa5d461, 0xffffca72, 0xff903a3d,
+            0xff8dcef0, 0xff5998c1, 0xf2c7e5f4, 0xff71aed4, 0xffbde1f5, 0xffc4e3f3);
 
     final String label;
     final int swatch, background, backdropStart, surface, panel, border, text, muted, accent, revealed;
-    final int onAccent, pressedAccent, pressedPanel, decor, secondary, danger, hitMine, shadow, highlight, grid, gridBorder;
+    final int onAccent, primaryFill, primaryPressed, primaryText, pressedPanel;
+    final int decor, secondary, danger, hitMine, shadow, highlight, grid, gridBorder;
     final int notice, resultShade, resultPanel, resultStat;
     final int[] numbers, confetti;
 
@@ -32,14 +37,17 @@ enum GamePalette {
         this.accent = accent;
         this.revealed = revealed;
 
-        shadow = background;
-        onAccent = background;
-        this.pressedAccent = pressedAccent;
+        boolean lightBackground = luminance(background) > .5;
+        shadow = lightBackground ? text : background;
+        onAccent = contrast(background, accent) >= 4.5 ? background : 0xffffffff;
+        primaryFill = lightBackground ? secondary : accent;
+        primaryPressed = lightBackground ? mix(secondary, text, .18f) : pressedAccent;
+        primaryText = lightBackground ? text : onAccent;
         pressedPanel = swatch;
         this.decor = decor;
         this.secondary = secondary;
         this.danger = danger;
-        hitMine = mix(danger, 0xffae5046, .35f);
+        hitMine = lightBackground ? mix(danger, resultPanel, .77f) : mix(danger, 0xffae5046, .35f);
         highlight = text;
         this.grid = grid;
         this.gridBorder = gridBorder;
@@ -47,8 +55,7 @@ enum GamePalette {
         this.resultShade = resultShade;
         this.resultPanel = resultPanel;
         this.resultStat = resultStat;
-        numbers = new int[] { revealed, 0xff3176a6, 0xff307657, 0xffb65745,
-                0xff7754a9, 0xff976530, 0xff266e70, 0xff483c39, 0xff4f665a };
+        numbers = digits(revealed);
         confetti = new int[] { accent, decor, secondary, danger, text };
     }
 
@@ -69,5 +76,38 @@ enum GamePalette {
     private static int mixChannel(int a, int b, float ratio) {
         int start = a & 255;
         return Math.round(start + ((b & 255) - start) * ratio);
+    }
+
+    private static int[] digits(int background) {
+        int[] anchors = { 0xff3176a6, 0xff307657, 0xffb65745, 0xff7754a9,
+                0xff976530, 0xff266e70, 0xff483c39, 0xff4f665a };
+        int[] colors = new int[anchors.length + 1];
+        colors[0] = background;
+        for (int index = 0; index < anchors.length; index++) colors[index + 1] = legible(anchors[index], background);
+        return colors;
+    }
+
+    private static int legible(int color, int background) {
+        int target = luminance(background) > .5 ? 0xff000000 : 0xffffffff;
+        int result = color;
+        for (int step = 1; step <= 20; step++) {
+            result = mix(color, target, step / 20f);
+            if (contrast(result, background) >= 4.5) break;
+        }
+        return result;
+    }
+
+    private static double contrast(int foreground, int background) {
+        double a = luminance(foreground), b = luminance(background);
+        return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+    }
+
+    private static double luminance(int rgb) {
+        return .2126 * channel(rgb >> 16) + .7152 * channel(rgb >> 8) + .0722 * channel(rgb);
+    }
+
+    private static double channel(int bits) {
+        double srgb = (bits & 255) / 255.0;
+        return srgb <= .04045 ? srgb / 12.92 : Math.pow((srgb + .055) / 1.055, 2.4);
     }
 }
