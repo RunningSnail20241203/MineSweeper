@@ -3,6 +3,7 @@ package com.local.minesweeper;
 import android.animation.ValueAnimator;
 import android.app.Activity;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.BitmapShader;
@@ -94,6 +95,7 @@ final class GameView extends View {
     private HistoryDialog historyDialog;
     private HelpDialog helpDialog;
     private final String appName;
+    private final String versionName;
     private final SharedPreferences preferences;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Paint texturePaint = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
@@ -189,6 +191,7 @@ final class GameView extends View {
         this.woodlandBackdrop = woodlandBackdrop;
         this.candyBackdrop = candyBackdrop;
         appName = activity.getString(activity.getApplicationInfo().labelRes);
+        versionName = loadVersionName();
         preferences = activity.getSharedPreferences("minesweeper", Activity.MODE_PRIVATE);
         palette = GamePalette.fromId(preferences.getString(PALETTE_KEY, null));
         audio.setPalette(palette);
@@ -426,6 +429,23 @@ final class GameView extends View {
         }
         button(canvas, palette, 22, nextButton, 378, nextButton + 48,
                 "历史记录", false, interactive, this::showHistory);
+        if (!versionName.isEmpty()) {
+            paint.setTypeface(Typeface.DEFAULT);
+            paint.setTextAlign(Paint.Align.RIGHT);
+            paint.setTextSize(12);
+            paint.setColor(palette.muted);
+            canvas.drawText("v" + versionName, 378, height - 12, paint);
+            paint.setTextAlign(Paint.Align.LEFT);
+        }
+    }
+
+    private String loadVersionName() {
+        try {
+            String name = activity.getPackageManager().getPackageInfo(activity.getPackageName(), 0).versionName;
+            return name == null ? "" : name;
+        } catch (PackageManager.NameNotFoundException error) {
+            return "";
+        }
     }
 
     private void drawClassicPattern(Canvas canvas, float x, float y) {
