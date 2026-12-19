@@ -894,7 +894,7 @@ final class GameView extends View {
                     color(subtitleColor, sub), true, true);
         }
         resultStat(canvas, 34, y + 240, "用时", timeText(elapsed(now)), accent, age - 240);
-        resultStat(canvas, 146, y + 240, "已翻开", field.opened + "/" + (field.cells.length - field.mines), accent, age - 330);
+        resultStat(canvas, 146, y + 240, "雷数", Integer.toString(field.mines), accent, age - 330);
         resultStat(canvas, 258, y + 240, LEVELS[field.preset], field.columns + "×" + field.rows, accent, age - 420);
         boolean actionsEnabled = interactive && phase == 1;
         Runnable primaryAction = replaying ? this::finishPlayback : this::retryBoard;
