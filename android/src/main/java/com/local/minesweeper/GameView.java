@@ -56,7 +56,10 @@ final class GameView extends View {
 
     private static final float WIDTH = 400;
     private static final int SETTINGS_ID = 0;
+    private static final int HELP_ID = 1;
     private static final String SETTINGS_LABEL = "设置";
+    private static final String HELP_LABEL = "?";
+    private static final String HELP_DESCRIPTION = "玩法说明";
     private static final String PALETTE_KEY = "palette";
     private static final String UNDO_STOCK_KEY = "undoStock";
     private static final String UNDO_DAY_KEY = "undoDay";
@@ -89,6 +92,7 @@ final class GameView extends View {
     private final GameAudio audio;
     private GameDialog gameDialog;
     private HistoryDialog historyDialog;
+    private HelpDialog helpDialog;
     private final String appName;
     private final SharedPreferences preferences;
     private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -101,6 +105,7 @@ final class GameView extends View {
     private final RectF gameArea = new RectF();
     private final RectF overviewBounds = new RectF();
     private final RectF settingsBounds = new RectF();
+    private final RectF helpBounds = new RectF();
     private final RectF playbackTrack = new RectF();
     private final ArrayList<Hit> hits = new ArrayList<>();
     private final ArrayList<Integer> changed = new ArrayList<>();
@@ -241,6 +246,7 @@ final class GameView extends View {
         height = h / density;
         updateGameArea();
         settingsBounds.set(303, 16, 378, 64);
+        helpBounds.set(235, 16, 295, 64);
         updateBackdrop();
         fitImmediately();
     }
@@ -375,6 +381,11 @@ final class GameView extends View {
             }
             text(canvas, appName, 28, top + 72, 44, palette.text, true, false);
         }
+        button(canvas, palette, helpBounds.left, helpBounds.top, helpBounds.right, helpBounds.bottom,
+                HELP_LABEL, false, interactive, 18, this::showHelp);
+        if (homeAccessibility.focused == HELP_ID)
+            outline(canvas, helpBounds.left, helpBounds.top, helpBounds.right, helpBounds.bottom,
+                    14, palette.text, 2);
         button(canvas, palette, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                 SETTINGS_LABEL, false, interactive, this::showSettings);
         if (homeAccessibility.focused == SETTINGS_ID)
@@ -1456,6 +1467,15 @@ final class GameView extends View {
         gameDialog.showSettings(this::choosePalette);
     }
 
+    private void showHelp() {
+        dismissGameDialog();
+        HelpDialog dialog = HelpDialog.show(activity, audio, palette);
+        helpDialog = dialog;
+        dialog.setOnDismissListener(() -> {
+            if (helpDialog == dialog) helpDialog = null;
+        });
+    }
+
     private void showHistory() {
         dismissGameDialog();
         HistoryDialog dialog = HistoryDialog.show(activity, audio, palette, worker,
@@ -2165,6 +2185,11 @@ final class GameView extends View {
             historyDialog = null;
             dialog.dismiss();
         }
+        if (helpDialog != null) {
+            HelpDialog dialog = helpDialog;
+            helpDialog = null;
+            dialog.dismiss();
+        }
     }
 
     private void seekPlayback(int target) {
@@ -2795,14 +2820,16 @@ final class GameView extends View {
                 host.setClickable(false);
                 host.removeAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
                 host.addChild(GameView.this, SETTINGS_ID);
+                host.addChild(GameView.this, HELP_ID);
                 return host;
             }
-            if (index != SETTINGS_ID) return null;
+            if (index != SETTINGS_ID && index != HELP_ID) return null;
+            boolean settings = index == SETTINGS_ID;
             AccessibilityNodeInfo node = AccessibilityNodeInfo.obtain(GameView.this, index);
             node.setParent(GameView.this);
             node.setPackageName(getContext().getPackageName());
             node.setClassName(Button.class.getName());
-            node.setText(SETTINGS_LABEL);
+            node.setText(settings ? SETTINGS_LABEL : HELP_DESCRIPTION);
             node.setEnabled(isEnabled());
             node.setFocusable(true);
             node.setClickable(true);
@@ -2811,7 +2838,7 @@ final class GameView extends View {
             node.addAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_CLICK);
             node.addAction(index == focused ? AccessibilityNodeInfo.AccessibilityAction.ACTION_CLEAR_ACCESSIBILITY_FOCUS
                     : AccessibilityNodeInfo.AccessibilityAction.ACTION_ACCESSIBILITY_FOCUS);
-            RectF area = settingsBounds;
+            RectF area = settings ? settingsBounds : helpBounds;
             Rect bounds = new Rect((int)(viewportLeft + area.left * density), (int)(area.top * density),
                     (int)Math.ceil(viewportLeft + area.right * density), (int)Math.ceil(area.bottom * density));
             node.setBoundsInParent(bounds);
@@ -2828,10 +2855,11 @@ final class GameView extends View {
         }
 
         @Override public boolean performAction(int index, int action, Bundle arguments) {
-            if (scene != Scene.HOME || index != SETTINGS_ID) return false;
+            if (scene != Scene.HOME || (index != SETTINGS_ID && index != HELP_ID)) return false;
             if (action == AccessibilityNodeInfo.ACTION_CLICK && !mixingInput && isEnabled()) {
                 audio.play(GameAudio.Effect.BUTTON);
-                showSettings();
+                if (index == SETTINGS_ID) showSettings();
+                else showHelp();
                 sendEvent(index, AccessibilityEvent.TYPE_VIEW_CLICKED);
                 return true;
             }
@@ -2878,7 +2906,7 @@ final class GameView extends View {
             event.setPackageName(getContext().getPackageName());
             event.setClassName(Button.class.getName());
             event.setEnabled(isEnabled());
-            event.getText().add(SETTINGS_LABEL);
+            event.getText().add(index == HELP_ID ? HELP_DESCRIPTION : SETTINGS_LABEL);
             getParent().requestSendAccessibilityEvent(GameView.this, event);
         }
     }
