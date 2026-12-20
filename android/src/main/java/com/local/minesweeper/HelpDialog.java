@@ -30,11 +30,18 @@ import static com.local.minesweeper.GameDialog.rounded;
 import static com.local.minesweeper.GameDialog.text;
 
 final class HelpDialog {
-    private static final String[] TAB_LABELS = { "玩法", "记录", "悔棋" };
+    private static final String[] TAB_LABELS = { "记录", "悔棋" };
     private static final int COVERED = -1, FLAG = -2, MINE = -3, LIST = -4;
     private static final int ANIM_NONE = 0, ANIM_REVEAL = 1, ANIM_LONG_PRESS = 2, ANIM_FLAG_MODE = 3,
-            ANIM_UNDO = 4, ANIM_REPLAY = 5;
+            ANIM_UNDO = 4, ANIM_REPLAY = 5, ANIM_RULES = 6;
 
+    private static final int[] BASIC_BOARD = {
+            FLAG, 1, 0,
+            1, 2, 1,
+            0, 1, FLAG
+    };
+    private static final int[] BASIC_SAFE = { 1, 2, 3, 5, 6, 7 };
+    private static final int[] BASIC_VALUES = { 1, 0, 1, 1, 0, 1 };
     private static final int[] REVEAL = {
             FLAG, COVERED, COVERED,
             COVERED, 2, COVERED,
@@ -80,18 +87,6 @@ final class HelpDialog {
 
     private static final Item[][] PAGES = {
             {
-                    new Item(REVEAL, ANIM_REVEAL, "翻开与数字",
-                            "点按未翻开的格子即可翻开。数字表示周围 8 格中的雷数；已翻开的数字格在周围旗数与数字相等时，再点一下可翻开其余未翻格。"),
-                    new Item(SINGLE_FLAG, ANIM_LONG_PRESS, "长按插旗",
-                            "翻格模式下长按格子插旗或取消旗，顶部「剩余雷数」随之变化。"),
-                    new Item(FLAG_MODE, ANIM_FLAG_MODE, "插旗模式",
-                            "底部切到「插旗」：点数字格，在周围未开格数与数字相等时批量标雷；双击已翻开的数字格可翻开其余未开格。"),
-                    new Item(MODE_BOARD, ANIM_NONE, "经典与无猜",
-                            "经典模式首击安全后随机布雷；无猜模式每局都经过校验，保证无需猜测即可推理通关。"),
-                    new Item(VIEW_BOARD, ANIM_NONE, "难度与视图",
-                            "初级、中级、高级或「自定义」设置行列与雷率。棋盘可双指缩放、拖动查看，点「全盘」复位。")
-            },
-            {
                     new Item(LIST_BOARD, ANIM_REPLAY, "历史记录与回放",
                             "对局自动保存，可在「历史记录」按最近、经典、无猜及难度查看；点开一条记录可回放全过程，支持暂停与拖动进度。"),
                     new Item(CHALLENGE_BOARD, ANIM_NONE, "我也行",
@@ -114,6 +109,7 @@ final class HelpDialog {
     private final Activity activity;
     private final GameAudio audio;
     private final GamePalette palette;
+    private final Runnable tutorialAction;
     private final Dialog dialog;
     private final TextView[] tabs = new TextView[TAB_LABELS.length];
     private final ScrollView scroll;
@@ -134,16 +130,17 @@ final class HelpDialog {
         }
     }
 
-    static HelpDialog show(Activity activity, GameAudio audio, GamePalette palette) {
-        HelpDialog help = new HelpDialog(activity, audio, palette);
+    static HelpDialog show(Activity activity, GameAudio audio, GamePalette palette, Runnable tutorialAction) {
+        HelpDialog help = new HelpDialog(activity, audio, palette, tutorialAction);
         help.show();
         return help;
     }
 
-    private HelpDialog(Activity activity, GameAudio audio, GamePalette palette) {
+    private HelpDialog(Activity activity, GameAudio audio, GamePalette palette, Runnable tutorialAction) {
         this.activity = activity;
         this.audio = audio;
         this.palette = palette;
+        this.tutorialAction = tutorialAction;
         dialog = new Dialog(activity);
         dialog.requestWindowFeature(Window.FEATURE_NO_TITLE);
         dialog.setTitle("玩法说明");
@@ -187,30 +184,25 @@ final class HelpDialog {
         scrollParams.topMargin = dp(activity, 12);
         root.addView(scroll, scrollParams);
 
-        Button close = new Button(activity);
-        close.setText("知道了");
-        close.setTextSize(16);
-        close.setTypeface(MEDIUM);
-        close.setMinWidth(0);
-        close.setMinimumWidth(0);
-        close.setPadding(0, 0, 0, 0);
-        close.setStateListAnimator(null);
-        close.setSoundEffectsEnabled(false);
-        close.setTextColor(palette.primaryText);
-        StateListDrawable background = new StateListDrawable();
-        background.addState(new int[] {android.R.attr.state_pressed},
-                rounded(activity, palette.primaryPressed, 0, 14));
-        background.addState(new int[] {android.R.attr.state_focused},
-                rounded(activity, palette.primaryFill, palette.highlight, 14));
-        background.addState(new int[0], rounded(activity, palette.primaryFill, 0, 14));
-        close.setBackground(background);
-        close.setOnClickListener(view -> {
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setOrientation(LinearLayout.HORIZONTAL);
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        Button close = dialogButton("知道了", false, () -> {
             audio.play(GameAudio.Effect.BUTTON);
             dialog.dismiss();
         });
-        LinearLayout.LayoutParams closeParams = new LinearLayout.LayoutParams(MATCH_PARENT, dp(activity, 48));
-        closeParams.topMargin = dp(activity, 14);
-        root.addView(close, closeParams);
+        Button tutorial = dialogButton("新手教程", true, () -> {
+            audio.play(GameAudio.Effect.BUTTON);
+            dialog.dismiss();
+            if (tutorialAction != null) tutorialAction.run();
+        });
+        actions.addView(close, new LinearLayout.LayoutParams(0, dp(activity, 48), 1));
+        LinearLayout.LayoutParams tutorialParams = new LinearLayout.LayoutParams(0, dp(activity, 48), 1);
+        tutorialParams.leftMargin = dp(activity, 10);
+        actions.addView(tutorial, tutorialParams);
+        LinearLayout.LayoutParams actionsParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+        actionsParams.topMargin = dp(activity, 14);
+        root.addView(actions, actionsParams);
 
         dialog.setContentView(root);
         select(0);
@@ -264,17 +256,22 @@ final class HelpDialog {
         Item[] items = PAGES[selected];
         for (int i = 0; i < items.length; i++) {
             Item item = items[i];
+            boolean wide = item.anim == ANIM_RULES;
             LinearLayout row = new LinearLayout(activity);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setGravity(Gravity.TOP);
+            row.setOrientation(wide ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+            row.setGravity(wide ? Gravity.NO_GRAVITY : Gravity.TOP);
             row.setBackground(rounded(activity, palette.panel, palette.border, 16));
             int padding = dp(activity, 12);
             row.setPadding(padding, padding, padding, padding);
 
             DiagramView diagram = new DiagramView(activity, item, i);
-            LinearLayout.LayoutParams diagramParams = new LinearLayout.LayoutParams(dp(activity, 84), dp(activity, 84));
-            diagramParams.rightMargin = dp(activity, 12);
-            row.addView(diagram, diagramParams);
+            if (wide) {
+                row.addView(diagram, new LinearLayout.LayoutParams(MATCH_PARENT, dp(activity, 260)));
+            } else {
+                LinearLayout.LayoutParams diagramParams = new LinearLayout.LayoutParams(dp(activity, 84), dp(activity, 84));
+                diagramParams.rightMargin = dp(activity, 12);
+                row.addView(diagram, diagramParams);
+            }
 
             LinearLayout column = new LinearLayout(activity);
             column.setOrientation(LinearLayout.VERTICAL);
@@ -283,12 +280,43 @@ final class HelpDialog {
             body.setLineSpacing(0, 1.2f);
             body.setPadding(0, dp(activity, 4), 0, 0);
             column.addView(body);
-            row.addView(column, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            if (wide) {
+                LinearLayout.LayoutParams columnParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
+                columnParams.topMargin = dp(activity, 12);
+                row.addView(column, columnParams);
+            } else {
+                row.addView(column, new LinearLayout.LayoutParams(0, WRAP_CONTENT, 1));
+            }
 
             LinearLayout.LayoutParams rowParams = new LinearLayout.LayoutParams(MATCH_PARENT, WRAP_CONTENT);
             if (page.getChildCount() > 0) rowParams.topMargin = dp(activity, 10);
             page.addView(row, rowParams);
         }
+    }
+
+    private Button dialogButton(String label, boolean primary, Runnable action) {
+        Button button = new Button(activity);
+        button.setText(label);
+        button.setTextSize(16);
+        button.setTypeface(MEDIUM);
+        button.setMinWidth(0);
+        button.setMinimumWidth(0);
+        button.setPadding(0, 0, 0, 0);
+        button.setStateListAnimator(null);
+        button.setSoundEffectsEnabled(false);
+        button.setTextColor(primary ? palette.primaryText : palette.text);
+        StateListDrawable background = new StateListDrawable();
+        background.addState(new int[] {android.R.attr.state_pressed},
+                rounded(activity, primary ? palette.primaryPressed : palette.pressedPanel,
+                        primary ? 0 : palette.border, 14));
+        background.addState(new int[] {android.R.attr.state_focused},
+                rounded(activity, primary ? palette.primaryFill : palette.panel,
+                        primary ? palette.highlight : palette.accent, 14));
+        background.addState(new int[0], rounded(activity, primary ? palette.primaryFill : palette.panel,
+                primary ? 0 : palette.border, 14));
+        button.setBackground(background);
+        button.setOnClickListener(view -> action.run());
+        return button;
     }
 
     private TextView chip(String label) {
@@ -331,6 +359,7 @@ final class HelpDialog {
                 case ANIM_FLAG_MODE: drawFlagModeFrame(canvas, width, height, t); break;
                 case ANIM_UNDO: drawUndoFrame(canvas, width, height, t); break;
                 case ANIM_REPLAY: drawReplayFrame(canvas, width, height, t); break;
+                case ANIM_RULES: drawRulesFrame(canvas, width, height, t); break;
             }
             if (isShown() && getWindowVisibility() == VISIBLE) postInvalidateOnAnimation();
         }
@@ -342,6 +371,7 @@ final class HelpDialog {
                 case ANIM_FLAG_MODE: return 4000;
                 case ANIM_UNDO: return 3400;
                 case ANIM_REPLAY: return 2800;
+                case ANIM_RULES: return 6400;
                 default: return 3000;
             }
         }
@@ -357,6 +387,14 @@ final class HelpDialog {
             if (layout.length == 1 && layout[0] == LIST) {
                 drawList(canvas, width, height, .55f);
                 return;
+            }
+            boolean center = anim == ANIM_RULES;
+            if (center) {
+                canvas.save();
+                float board = Math.min(width, height);
+                canvas.translate((width - board) / 2f, (height - board) / 2f);
+                width = board;
+                height = board;
             }
             float cell = Math.min(width, height) / 3f, tile = cell * .84f;
             for (int i = 0; i < layout.length; i++) {
@@ -376,6 +414,81 @@ final class HelpDialog {
                 if (value > 0) drawNumber(canvas, cx, cy, tile, value, 1, 1);
                 else if (value == FLAG) drawFlag(canvas, cx, cy, tile, 1, 1, 0);
             }
+            if (center) canvas.restore();
+        }
+
+        private void drawRulesFrame(Canvas canvas, float width, float height, float t) {
+            float board = Math.min(width, height);
+            float cell = board / 3f, tile = cell * .84f;
+            float fade = clamp01(t < 150 ? t / 150f : t > 5900 ? 1 - (t - 5900) / 500f : 1f);
+            canvas.save();
+            canvas.translate((width - board) / 2f, (height - board) / 2f);
+            for (int i = 0; i < 9; i++) {
+                if (i == 4) continue;
+                float cx = cellX(i, cell), cy = cellY(i, cell);
+                int order = i < 4 ? i : i - 1;
+                float glow = easeOut(seg(t, 1050 + order * 35, 1230 + order * 35))
+                        * clamp01(1 - seg(t, 2250, 2550));
+                if (i == 0 || i == 8) {
+                    int k = i == 0 ? 0 : 1;
+                    float mineShow = easeOut(seg(t, 1350 + k * 120, 1650 + k * 120));
+                    float flagShow = easeOut(seg(t, 2400 + k * 120, 2750 + k * 120));
+                    float red = mineShow * (1 - flagShow);
+                    if (red > 0) {
+                        float half = tile / 2, radius = tile * .22f;
+                        paint.setStyle(Paint.Style.FILL);
+                        paint.setColor(withAlpha(GamePalette.mix(palette.swatch, palette.hitMine, red), fade));
+                        canvas.drawRoundRect(cx - half, cy - half, cx + half, cy + half, radius, radius, paint);
+                    }
+                    if (red < 1) drawTile(canvas, cx, cy, tile, 0, 0, fade * (1 - red));
+                    drawMine(canvas, cx, cy, tile, mineShow * (1 - flagShow) * fade);
+                    if (flagShow > 0)
+                        drawFlag(canvas, cx, cy, tile, flagShow * fade, .35f + .65f * flagShow, -tile * .45f * (1 - flagShow));
+                } else {
+                    int safeOrder = -1, value = 0;
+                    for (int k = 0; k < BASIC_SAFE.length; k++) {
+                        if (BASIC_SAFE[k] == i) {
+                            safeOrder = k;
+                            value = BASIC_VALUES[k];
+                        }
+                    }
+                    float open = safeOrder < 0 ? 0 : easeOut(seg(t, 3050 + safeOrder * 130, 3300 + safeOrder * 130));
+                    drawTile(canvas, cx, cy, tile, open, 0, fade);
+                    if (value > 0 && open > 0)
+                        drawNumber(canvas, cx, cy, tile, value, open * fade, .7f + .3f * open);
+                }
+                if (glow > 0) drawOutline(canvas, cx, cy, tile, palette.accent, glow * .8f * fade);
+            }
+            float cx = cellX(4, cell), cy = cellY(4, cell);
+            float sink = pressSink(t, 380, 700);
+            float open = easeOut(seg(t, 700, 950));
+            drawTile(canvas, cx, cy, tile, open, sink, fade);
+            if (open > 0) drawNumber(canvas, cx, cy, tile, 2, open * fade, .7f + .3f * open);
+            float ring = seg(t, 700, 860);
+            if (ring > 0 && ring < 1) drawTapRing(canvas, cx, cy, tile, ring, fade);
+            float done = easeOut(seg(t, 4250, 4600));
+            if (done > 0) {
+                float pad = cell * .04f;
+                float left = cell * .5f - tile * .5f - pad;
+                float right = cell * 2.5f + tile * .5f + pad;
+                float pulse = .55f + .45f * (float) Math.sin((t - 4250) / 300f * Math.PI * 2);
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(Math.max(2f, tile * .07f));
+                paint.setColor(withAlpha(palette.accent, done * pulse * fade));
+                canvas.drawRoundRect(left, left, right, right, cell * .18f, cell * .18f, paint);
+                paint.setStyle(Paint.Style.FILL);
+            }
+            canvas.restore();
+        }
+
+        private void drawOutline(Canvas canvas, float cx, float cy, float tile, int color, float alpha) {
+            if (alpha <= 0) return;
+            float half = tile / 2;
+            paint.setStyle(Paint.Style.STROKE);
+            paint.setStrokeWidth(Math.max(1.5f, tile * .06f));
+            paint.setColor(withAlpha(color, alpha));
+            canvas.drawRoundRect(cx - half, cy - half, cx + half, cy + half, tile * .22f, tile * .22f, paint);
+            paint.setStyle(Paint.Style.FILL);
         }
 
         private void drawRevealFrame(Canvas canvas, float width, float height, float t) {

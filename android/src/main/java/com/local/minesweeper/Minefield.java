@@ -35,6 +35,20 @@ final class Minefield {
         numbers = new byte[cells.length];
     }
 
+    static Minefield fixed(int columns, int rows, int[] mines) {
+        Minefield field = new Minefield(columns, rows, mines.length, 0, false, 0);
+        for (int cell : mines) field.numbers[cell] = MINE;
+        for (int cell = 0; cell < field.numbers.length; cell++) {
+            if (field.numbers[cell] == MINE) continue;
+            int count = 0;
+            for (int offset : field.neighborOffsets(cell))
+                if (field.numbers[cell + offset] == MINE) count++;
+            field.numbers[cell] = (byte) count;
+        }
+        field.state = PLAYING;
+        return field;
+    }
+
     Minefield copyOpening(boolean verification) {
         Minefield copy = new Minefield(columns, rows, mines, preset, !verification && noGuess,
                 mineRate, offsetsByEdge);

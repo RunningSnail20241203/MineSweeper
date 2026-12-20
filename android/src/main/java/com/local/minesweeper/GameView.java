@@ -14,6 +14,8 @@ import android.graphics.LinearGradient;
 import android.graphics.NinePatch;
 import android.graphics.Paint;
 import android.graphics.Path;
+import android.graphics.PorterDuff;
+import android.graphics.PorterDuffXfermode;
 import android.graphics.RadialGradient;
 import android.graphics.Rect;
 import android.graphics.RectF;
@@ -64,6 +66,39 @@ final class GameView extends View {
     private static final String PALETTE_KEY = "palette";
     private static final String UNDO_STOCK_KEY = "undoStock";
     private static final String UNDO_DAY_KEY = "undoDay";
+    private static final String TUTORIAL_ASKED_KEY = "tutorialAsked";
+    private static final int TUTORIAL_COLUMNS = 9, TUTORIAL_ROWS = 9;
+    private static final int TUTORIAL_START = 40, TUTORIAL_TWO = 13, TUTORIAL_ONE_B = 66,
+            TUTORIAL_ONE_C = 60, TUTORIAL_ONE_D = 68, TUTORIAL_MINE_A = 65, TUTORIAL_MINE_B = 69,
+            TUTORIAL_SAFE_A = 74, TUTORIAL_SAFE_B = 78, TUTORIAL_TWO_A = 4, TUTORIAL_TWO_B = 5;
+    // 左侧多放一颗雷，使边缘留出一格未翻安全格，避免教程最后一步直接通关。
+    private static final int[] TUTORIAL_MINES = { TUTORIAL_TWO_A, TUTORIAL_TWO_B, TUTORIAL_MINE_A,
+            TUTORIAL_MINE_B, 28 };
+    private static final int GUIDE_NEXT = 0, GUIDE_FLIP = 1, GUIDE_FLAG = 2, GUIDE_TAP = 3,
+            GUIDE_HOLD = 4, GUIDE_DOUBLE = 5, GUIDE_FINISH = 6;
+    private static final int[] TUTORIAL_KIND = {
+            GUIDE_NEXT, GUIDE_FLIP, GUIDE_TAP, GUIDE_HOLD, GUIDE_TAP, GUIDE_HOLD,
+            GUIDE_FLAG, GUIDE_TAP, GUIDE_TAP, GUIDE_TAP, GUIDE_DOUBLE, GUIDE_FINISH
+    };
+    private static final int[] TUTORIAL_TARGET = {
+            -1, -1, TUTORIAL_START, TUTORIAL_MINE_A, TUTORIAL_ONE_B, TUTORIAL_TWO,
+            -1, TUTORIAL_MINE_B, TUTORIAL_MINE_B, TUTORIAL_ONE_C, TUTORIAL_ONE_D, -1
+    };
+    private static final String[] TUTORIAL_PROMPTS = {
+            "扫雷的目标是翻开场上所有不是雷的格子，全部翻开就算通关。",
+            "扫雷有翻格模式和插旗模式两种操作方式。默认使用翻格模式，点一下高亮的「翻格」。",
+            "翻格模式下，点按格子就能翻开它。空白格会一次展开一片区域，点一下高亮的格子试试。",
+            "数字表示它周围 8 格中的雷数。数字 1 周围只剩这一个未翻开的格子，所以它一定是雷。长按高亮的格子给它插旗。",
+            "点击数字格时，如果周围插旗的数量等于数字，就会翻开剩余的格子。点一下高亮的数字 1。",
+            "长按数字格时，如果周围未翻开的格子数量等于数字，就会给这些格子都插上旗。长按高亮的数字 2。",
+            "还可以切换到插旗模式游玩。点一下高亮的「插旗」。",
+            "数字 1 周围只有一个未翻开的格子，这格必然是雷。插旗模式下，点一下高亮的格子插旗。",
+            "插旗模式下，再点一下已经插旗的格子，可以取消插旗。点击高亮的格子。",
+            "插旗模式下，单击数字格：如果周围未翻开的格子数量等于数字，就会给这些格子插旗。点一下高亮的数字 1。",
+            "插旗模式下，双击数字格：如果周围插旗的数量等于数字，就会翻开剩下所有的格子。双击高亮的数字 1。",
+            "现在你已经学会了所有操作，去享受游戏的乐趣吧！"
+    };
+    private static final int TOUCH_NONE = 0, TOUCH_EXIT = 1, TOUCH_NEXT = 2, TOUCH_CELL = 3, TOUCH_BUTTON = 4;
     private static final String[] NUMBER_TEXT = { "", "1", "2", "3", "4", "5", "6", "7", "8" };
     static final String[] LEVELS = { "初级", "中级", "高级", "自定义" };
     private static final int[][] PRESETS = { {9, 11, 10}, {14, 17, 40}, {20, 24, 99} };
@@ -108,6 +143,16 @@ final class GameView extends View {
     private final RectF overviewBounds = new RectF();
     private final RectF settingsBounds = new RectF();
     private final RectF helpBounds = new RectF();
+    private final PorterDuffXfermode tutorialClear = new PorterDuffXfermode(PorterDuff.Mode.CLEAR);
+    private final RectF tutorialFocus = new RectF(), tutorialFocusFrom = new RectF(),
+            tutorialFocusGoal = new RectF(), tutorialHole = new RectF(), tutorialPanel = new RectF(),
+            tutorialExitBounds = new RectF(), tutorialNextBounds = new RectF(),
+            tutorialFeedbackBounds = new RectF();
+    private int tutorialStep = -1, tutorialDown = TOUCH_NONE;
+    private long tutorialStepAt, tutorialFocusAt, tutorialFeedbackAt;
+    private boolean tutorialFocusActive, tutorialTip, tutorialTipAbove;
+    private float tutorialRadius = 12, tutorialPointerX;
+    private String[] tutorialLines = new String[0];
     private final RectF playbackTrack = new RectF();
     private final ArrayList<Hit> hits = new ArrayList<>();
     private final ArrayList<Integer> changed = new ArrayList<>();
@@ -325,9 +370,11 @@ final class GameView extends View {
             boardFadeIn = false;
             drawScene(canvas, scene, now, true);
         }
+        if (scene == Scene.BOARD && tutorialStep >= 0) drawTutorialOverlay(canvas, now);
         canvas.restore();
         if (!running) return;
         if (scene == Scene.SPLASH || mixingInput || now < activeUntil || fitAt > 0 ||
+                (scene == Scene.BOARD && tutorialStep >= 0) ||
                 (replaying && (playbackCameraMoving ||
                         (playbackTapAt > 0 && now - playbackTapAt < PLAYBACK_TAP_MILLIS))) ||
                 (scene == Scene.RESULT && now - sceneAt < 1040))
@@ -389,6 +436,7 @@ final class GameView extends View {
         if (homeAccessibility.focused == HELP_ID)
             outline(canvas, helpBounds.left, helpBounds.top, helpBounds.right, helpBounds.bottom,
                     14, palette.text, 2);
+        if (tutorialTip) drawHelpTip(canvas);
         button(canvas, palette, settingsBounds.left, settingsBounds.top, settingsBounds.right, settingsBounds.bottom,
                 SETTINGS_LABEL, false, interactive, this::showSettings);
         if (homeAccessibility.focused == SETTINGS_ID)
@@ -462,9 +510,10 @@ final class GameView extends View {
     private void drawBoardScene(Canvas canvas, long now, boolean interactive) {
         if (field == null) return;
         text(canvas, appName, 24, 52, 34, palette.text, true, false);
-        text(canvas, (replaying ? (fastForwarding ? "快进 · " : "回放 · ") : "")
-                        + (field.noGuess ? "无猜" : "经典") + " · " + LEVELS[field.preset],
-                25, 74, 14, palette.muted, false, false);
+        String subtitle = tutorialStep >= 0 ? "新手教程"
+                : (replaying ? (fastForwarding ? "快进 · " : "回放 · ") : "")
+                + (field.noGuess ? "无猜" : "经典") + " · " + LEVELS[field.preset];
+        text(canvas, subtitle, 25, 74, 14, palette.muted, false, false);
         button(canvas, palette, 303, 24, 378, 64, "菜单", false,
                 interactive && !fastForwarding && !restoring, this::showHome);
         if (palette == GamePalette.PINE) {
@@ -1122,6 +1171,7 @@ final class GameView extends View {
     private static float ease(float phase) { float remain = 1 - phase; return 1 - remain * remain * remain; }
 
     @Override public boolean onTouchEvent(MotionEvent event) {
+        if (tutorialStep >= 0 && scene == Scene.BOARD) return tutorialTouch(event);
         if (fastForwarding || restoring) return true;
         int action = event.getActionMasked();
         float x = toBoardX(event.getX()), y = event.getY() / density;
@@ -1489,11 +1539,13 @@ final class GameView extends View {
 
     private void showHelp() {
         dismissGameDialog();
-        HelpDialog dialog = HelpDialog.show(activity, audio, palette);
+        tutorialTip = false;
+        HelpDialog dialog = HelpDialog.show(activity, audio, palette, this::startTutorial);
         helpDialog = dialog;
         dialog.setOnDismissListener(() -> {
             if (helpDialog == dialog) helpDialog = null;
         });
+        invalidate();
     }
 
     private void showHistory() {
@@ -2443,7 +2495,11 @@ final class GameView extends View {
         else pauseRecordClock(sceneAt);
         setContentDescription(appName + (next == Scene.HOME ? "，选择模式和难度" :
                 next == Scene.RESULT ? "结算" : "棋盘"));
-        if (next == Scene.HOME && dailyUndoDue) postDelayed(this::showDailyUndoDialog, 320);
+        if (next == Scene.HOME) {
+            if (tutorialPromptNeeded()) postDelayed(this::showTutorialPrompt, 320);
+            else if (dailyUndoDue) postDelayed(this::showDailyUndoDialog, 320);
+        }
+        if (next != Scene.HOME) tutorialTip = false;
         invalidate();
     }
 
@@ -2498,6 +2554,7 @@ final class GameView extends View {
         changed.clear();
         save();
         invalidate();
+        checkTutorialProgress();
         return true;
     }
 
@@ -2664,6 +2721,10 @@ final class GameView extends View {
     }
 
     boolean back() {
+        if (tutorialStep >= 0) {
+            exitTutorial(false);
+            return true;
+        }
         if (fastForwarding || restoring) return true;
         if (scene == Scene.HOME) {
             dismissGameDialog();
@@ -2760,7 +2821,7 @@ final class GameView extends View {
     }
 
     private void save() {
-        if (field == null || replaying || restoring) return;
+        if (field == null || replaying || restoring || tutorialStep >= 0) return;
         SharedPreferences.Editor editor = preferences.edit();
         if (currentRecord != null && currentRecord.matches(field)) {
             currentRecord.elapsed = elapsed(SystemClock.uptimeMillis());
@@ -2827,6 +2888,514 @@ final class GameView extends View {
         } catch (IOException | IllegalArgumentException error) {
             android.util.Log.w("MineSweeper", "Failed to load board", error);
         }
+    }
+
+    private boolean tutorialPromptNeeded() {
+        return tutorialStep < 0 && !preferences.getBoolean(TUTORIAL_ASKED_KEY, false);
+    }
+
+    private void showTutorialPrompt() {
+        if (scene != Scene.HOME || activity.isFinishing() || tutorialStep >= 0) return;
+        if (preferences.getBoolean(TUTORIAL_ASKED_KEY, false)) return;
+        preferences.edit().putBoolean(TUTORIAL_ASKED_KEY, true).apply();
+        dismissGameDialog();
+        GameDialog dialog = new GameDialog(activity, audio, palette, "新手引导");
+        dialog.addContent(GameDialog.text(activity, "您需要教学么？", 15, palette.text, false), 12);
+        LinearLayout actions = new LinearLayout(activity);
+        actions.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        dialog.addContent(actions, 18);
+        dialog.addButton(actions, "我是高手懂嘛？", false, dialog::dismiss);
+        dialog.addButton(actions, "我是新手", true, () -> {
+            dialog.dismiss();
+            startTutorial();
+        });
+        gameDialog = dialog;
+        dialog.setOnDismissListener(() -> {
+            if (gameDialog == dialog) gameDialog = null;
+            if (dailyUndoDue && tutorialStep < 0) postDelayed(this::showDailyUndoDialog, 320);
+        });
+        dialog.show();
+    }
+
+    private void startTutorial() {
+        if (tutorialStep >= 0) return;
+        dismissGameDialog();
+        cancelGeneration();
+        stopPress();
+        preferences.edit().putBoolean(TUTORIAL_ASKED_KEY, true).apply();
+        currentRecord = null;
+        bestSaved = false;
+        replaying = false;
+        fastForwarding = false;
+        restoring = false;
+        challengeSourceElapsed = -1;
+        field = Minefield.fixed(TUTORIAL_COLUMNS, TUTORIAL_ROWS, TUTORIAL_MINES);
+        random = new Random();
+        prepareBoard();
+        accumulated = 0;
+        started = SystemClock.uptimeMillis();
+        flagTool = false;
+        doubleTapCell = -1;
+        undoReady = false;
+        undoCells = null;
+        undoReward = 0;
+        undoOpened = 0;
+        recordAccumulated = 0;
+        recordStarted = 0;
+        entranceAt = SystemClock.uptimeMillis();
+        activeUntil = entranceAt + 535;
+        tutorialTip = false;
+        tutorialFocus.setEmpty();
+        tutorialFeedbackAt = 0;
+        tutorialFeedbackBounds.setEmpty();
+        tutorialDown = TOUCH_NONE;
+        tutorialStep = 0;
+        transition(Scene.BOARD);
+        setTutorialStep(0);
+        invalidate();
+    }
+
+    private void exitTutorial(boolean finished) {
+        if (tutorialStep < 0) return;
+        tutorialStep = -1;
+        tutorialDown = TOUCH_NONE;
+        tutorialFocusActive = false;
+        tutorialLines = new String[0];
+        tutorialExitBounds.setEmpty();
+        tutorialNextBounds.setEmpty();
+        tutorialFeedbackAt = 0;
+        tutorialFeedbackBounds.setEmpty();
+        tutorialTip = finished;
+        removeCallbacks(hold);
+        stopPress();
+        cancelGeneration();
+        armedHit = null;
+        field = null;
+        currentRecord = null;
+        replaying = false;
+        fastForwarding = false;
+        restoring = false;
+        accumulated = 0;
+        started = 0;
+        flagTool = false;
+        doubleTapCell = -1;
+        undoReady = false;
+        undoCells = null;
+        undoReward = 0;
+        undoOpened = 0;
+        challengeSourceElapsed = -1;
+        recordAccumulated = 0;
+        recordStarted = 0;
+        restore();
+        if (field != null) {
+            selection = field.preset;
+            noGuess = field.noGuess;
+            if (selection == 3) {
+                customWidth = field.columns;
+                customHeight = field.rows;
+                customMines = field.mines;
+                customMineRate = field.mineRate;
+            }
+            restoreCurrentRecord();
+            if (currentRecord != null && field.state == Minefield.READY)
+                random = new Random(currentRecord.seed);
+        }
+        transition(Scene.HOME);
+        invalidate();
+    }
+
+    private void setTutorialStep(int step) {
+        tutorialStep = step;
+        tutorialStepAt = SystemClock.uptimeMillis();
+        doubleTapCell = -1;
+        stopPress();
+        tutorialDown = TOUCH_NONE;
+        RectF goal = new RectF();
+        if (tutorialTargetRect(step, goal)) {
+            tutorialFocusFrom.set(tutorialFocus.isEmpty() ? goal : tutorialFocus);
+            tutorialFocusGoal.set(goal);
+            tutorialFocusAt = tutorialStepAt;
+            tutorialFocusActive = true;
+            tutorialRadius = Math.min(14, Math.min(goal.width(), goal.height()) * .28f);
+        } else {
+            tutorialFocusActive = false;
+            tutorialFocusAt = tutorialStepAt;
+        }
+        layoutTutorialPanel();
+        invalidate();
+    }
+
+    private void layoutTutorialPanel() {
+        if (tutorialStep < 0 || tutorialStep >= TUTORIAL_PROMPTS.length) {
+            tutorialLines = new String[0];
+            return;
+        }
+        tutorialExitBounds.set(WIDTH - 12 - 64, 14, WIDTH - 12, 38);
+        float lineHeight = 21;
+        int kind = TUTORIAL_KIND[tutorialStep];
+        if (tutorialFocusActive) {
+            float cardWidth = 280;
+            float left = clamp(tutorialFocusGoal.centerX() - cardWidth / 2, 12, WIDTH - 12 - cardWidth);
+            float innerLeft = left + 14, innerRight = left + cardWidth - 14;
+            tutorialLines = wrapText(TUTORIAL_PROMPTS[tutorialStep], innerRight - innerLeft, 15, false);
+            float cardHeight = 34 + tutorialLines.length * lineHeight + 12;
+            float aboveTop = tutorialFocusGoal.top - 10 - cardHeight;
+            float belowTop = tutorialFocusGoal.bottom + 10;
+            if (aboveTop >= 46) {
+                tutorialTipAbove = true;
+                tutorialPanel.set(left, aboveTop, left + cardWidth, aboveTop + cardHeight);
+            } else if (belowTop + cardHeight <= height - 12) {
+                tutorialTipAbove = false;
+                tutorialPanel.set(left, belowTop, left + cardWidth, belowTop + cardHeight);
+            } else {
+                tutorialTipAbove = aboveTop > 0;
+                float top = tutorialTipAbove ? Math.max(46, aboveTop) : belowTop;
+                top = Math.min(top, Math.max(12, height - 12 - cardHeight));
+                tutorialPanel.set(left, top, left + cardWidth, top + cardHeight);
+            }
+            tutorialPointerX = clamp(tutorialFocusGoal.centerX(), tutorialPanel.left + 18, tutorialPanel.right - 18);
+            tutorialNextBounds.setEmpty();
+        } else {
+            float cardWidth = 336;
+            float left = (WIDTH - cardWidth) / 2f, innerLeft = left + 14, innerRight = left + cardWidth - 14;
+            tutorialLines = wrapText(TUTORIAL_PROMPTS[tutorialStep], innerRight - innerLeft, 15, false);
+            float top = Math.max(56, height * .22f);
+            float bodyBottom = top + 34 + tutorialLines.length * lineHeight;
+            if (kind == GUIDE_NEXT || kind == GUIDE_FINISH) {
+                tutorialNextBounds.set(innerLeft, bodyBottom + 8, innerRight, bodyBottom + 8 + 40);
+                tutorialPanel.set(left, top, left + cardWidth, tutorialNextBounds.bottom + 14);
+            } else {
+                tutorialNextBounds.setEmpty();
+                tutorialPanel.set(left, top, left + cardWidth, bodyBottom + 12);
+            }
+            tutorialTipAbove = false;
+        }
+    }
+
+    private void pulseTutorialFeedback() {
+        if (tutorialFocusGoal.isEmpty()) return;
+        tutorialFeedbackBounds.set(tutorialFocusGoal);
+        tutorialFeedbackAt = SystemClock.uptimeMillis();
+    }
+
+    private String[] wrapText(String label, float maxWidth, float size, boolean bold) {
+        paint.setTypeface(bold ? Typeface.DEFAULT_BOLD : Typeface.DEFAULT);
+        paint.setTextSize(size);
+        ArrayList<String> lines = new ArrayList<>();
+        for (String paragraph : label.split("\n")) {
+            StringBuilder line = new StringBuilder();
+            for (int i = 0; i < paragraph.length(); i++) {
+                char ch = paragraph.charAt(i);
+                line.append(ch);
+                if (paint.measureText(line.toString()) > maxWidth && line.length() > 1) {
+                    line.setLength(line.length() - 1);
+                    lines.add(line.toString());
+                    line.setLength(0);
+                    line.append(ch);
+                }
+            }
+            lines.add(line.toString());
+        }
+        return lines.toArray(new String[0]);
+    }
+
+    private boolean tutorialTargetRect(int step, RectF out) {
+        int kind = TUTORIAL_KIND[step];
+        if (kind == GUIDE_FLIP) {
+            out.set(20, height - 95, 146, height - 43);
+            out.inset(-4, -4);
+            return true;
+        }
+        if (kind == GUIDE_FLAG) {
+            out.set(155, height - 95, 281, height - 43);
+            out.inset(-4, -4);
+            return true;
+        }
+        if (kind == GUIDE_TAP || kind == GUIDE_HOLD || kind == GUIDE_DOUBLE) {
+            int cell = TUTORIAL_TARGET[step];
+            if (field == null || cell < 0) return false;
+            float size = unit * zoom;
+            float l = left + (cell % field.columns) * size;
+            float t = top + (cell / field.columns) * size;
+            out.set(l, t, l + size, t + size);
+            out.inset(-2, -2);
+            return true;
+        }
+        return false;
+    }
+
+    private boolean inTutorialButton(int kind, float x, float y) {
+        if (y < height - 95 || y > height - 43) return false;
+        if (kind == GUIDE_FLIP) return x >= 20 && x <= 146;
+        return x >= 155 && x <= 281;
+    }
+
+    private void checkTutorialProgress() {
+        if (tutorialStep < 0 || tutorialStep >= TUTORIAL_KIND.length || field == null) return;
+        int kind = TUTORIAL_KIND[tutorialStep];
+        if (kind != GUIDE_TAP && kind != GUIDE_HOLD && kind != GUIDE_DOUBLE) return;
+        boolean done;
+        switch (tutorialStep) {
+            case 2: done = field.cells[TUTORIAL_START] == Minefield.OPEN; break;
+            case 3: done = field.cells[TUTORIAL_MINE_A] == Minefield.FLAGGED; break;
+            case 4: done = field.cells[TUTORIAL_SAFE_A] == Minefield.OPEN; break;
+            case 5: done = field.cells[TUTORIAL_TWO_A] == Minefield.FLAGGED
+                    && field.cells[TUTORIAL_TWO_B] == Minefield.FLAGGED; break;
+            case 7: done = field.cells[TUTORIAL_MINE_B] == Minefield.FLAGGED; break;
+            case 8: done = field.cells[TUTORIAL_MINE_B] == Minefield.COVERED; break;
+            case 9: done = field.cells[TUTORIAL_MINE_B] == Minefield.FLAGGED; break;
+            case 10: done = field.cells[TUTORIAL_SAFE_B] == Minefield.OPEN; break;
+            default: done = false;
+        }
+        if (done) {
+            pulseTutorialFeedback();
+            setTutorialStep(tutorialStep + 1);
+        }
+    }
+
+    private boolean tutorialTouch(MotionEvent event) {
+        int action = event.getActionMasked();
+        float x = toBoardX(event.getX()), y = event.getY() / density;
+        if (action == MotionEvent.ACTION_DOWN) {
+            downX = x;
+            downY = y;
+            dragging = false;
+            tutorialDown = TOUCH_NONE;
+            if (tutorialExitBounds.contains(x, y)) {
+                tutorialDown = TOUCH_EXIT;
+                return true;
+            }
+            if (!tutorialNextBounds.isEmpty() && tutorialNextBounds.contains(x, y)) {
+                tutorialDown = TOUCH_NEXT;
+                return true;
+            }
+            int kind = TUTORIAL_KIND[tutorialStep];
+            if (kind == GUIDE_FLIP || kind == GUIDE_FLAG) {
+                if (inTutorialButton(kind, x, y)) {
+                    tutorialDown = TOUCH_BUTTON;
+                    armedHit = hitAt(x, y);
+                    pressedAt = SystemClock.uptimeMillis();
+                    invalidate();
+                }
+                return true;
+            }
+            if (kind == GUIDE_TAP || kind == GUIDE_HOLD || kind == GUIDE_DOUBLE) {
+                int cell = TUTORIAL_TARGET[tutorialStep];
+                if (cellAt(x, y) == cell) {
+                    tutorialDown = TOUCH_CELL;
+                    pressed = cell;
+                    pressedAt = SystemClock.uptimeMillis();
+                    moveArmed = kind == GUIDE_HOLD;
+                    activeUntil = Math.max(activeUntil, pressedAt + 80);
+                    if (moveArmed && field.canFlag(cell)) {
+                        long elapsed = pressedAt - event.getDownTime();
+                        postDelayed(hold, Math.max(0, FLAG_HOLD_MILLIS - elapsed));
+                    }
+                    invalidate();
+                }
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_POINTER_DOWN) {
+            if (tutorialDown == TOUCH_CELL) stopPress();
+            armedHit = null;
+            return true;
+        }
+        if (action == MotionEvent.ACTION_MOVE) {
+            if (tutorialDown == TOUCH_CELL && outsideTapSlop(x, y)) {
+                dragging = true;
+                stopPress();
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_UP) {
+            int down = tutorialDown;
+            tutorialDown = TOUCH_NONE;
+            if (down == TOUCH_EXIT) {
+                if (tutorialExitBounds.contains(x, y)) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    audio.play(GameAudio.Effect.BUTTON);
+                    exitTutorial(false);
+                }
+                return true;
+            }
+            if (down == TOUCH_NEXT) {
+                if (tutorialNextBounds.contains(x, y)) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    audio.play(GameAudio.Effect.BUTTON);
+                    if (TUTORIAL_KIND[tutorialStep] == GUIDE_FINISH) exitTutorial(true);
+                    else setTutorialStep(tutorialStep + 1);
+                }
+                return true;
+            }
+            if (down == TOUCH_BUTTON) {
+                armedHit = null;
+                int kind = TUTORIAL_KIND[tutorialStep];
+                if (inTutorialButton(kind, x, y)) {
+                    performHapticFeedback(HapticFeedbackConstants.VIRTUAL_KEY);
+                    audio.play(GameAudio.Effect.BUTTON);
+                    pulseTutorialFeedback();
+                    if (kind == GUIDE_FLAG) chooseTool(true);
+                    setTutorialStep(tutorialStep + 1);
+                }
+                invalidate();
+                return true;
+            }
+            if (down == TOUCH_CELL) {
+                int cell = TUTORIAL_TARGET[tutorialStep];
+                int kind = TUTORIAL_KIND[tutorialStep];
+                boolean stationary = !dragging && !outsideTapSlop(x, y);
+                boolean wasPressed = pressed == cell;
+                stopPress();
+                if (stationary && wasPressed) {
+                    if (kind == GUIDE_HOLD) {
+                        invalidate();
+                        return true;
+                    }
+                    long tapAt = SystemClock.uptimeMillis();
+                    performHapticFeedback(HapticFeedbackConstants.KEYBOARD_TAP);
+                    pulseTutorialFeedback();
+                    if (kind == GUIDE_DOUBLE) {
+                        boolean chord = cell == doubleTapCell
+                                && tapAt - doubleTapAt <= ViewConfiguration.getDoubleTapTimeout()
+                                && field.cells[cell] == Minefield.OPEN && field.canReveal(cell);
+                        doubleTapCell = chord ? -1 : cell;
+                        doubleTapAt = tapAt;
+                        if (!applyMove(cell, chord ? false : flagTool, null))
+                            audio.play(GameAudio.Effect.CELL_TAP);
+                    } else {
+                        if (!applyMove(cell, flagTool, null)) audio.play(GameAudio.Effect.CELL_TAP);
+                    }
+                }
+                invalidate();
+                return true;
+            }
+            return true;
+        }
+        if (action == MotionEvent.ACTION_CANCEL) {
+            if (tutorialDown == TOUCH_CELL) stopPress();
+            tutorialDown = TOUCH_NONE;
+            armedHit = null;
+            invalidate();
+        }
+        return true;
+    }
+
+    private void drawTutorialOverlay(Canvas canvas, long now) {
+        if (tutorialStep < 0 || tutorialStep >= TUTORIAL_PROMPTS.length) return;
+        boolean pressing = tutorialDown == TOUCH_CELL || tutorialDown == TOUCH_BUTTON;
+        float pressGlow = pressing ? ease(progress(now - pressedAt, 110)) : 0;
+        float appear = ease(progress(now - tutorialFocusAt, 260));
+        if (tutorialFocusActive) {
+            tutorialFocus.set(
+                    tutorialFocusFrom.left + (tutorialFocusGoal.left - tutorialFocusFrom.left) * appear,
+                    tutorialFocusFrom.top + (tutorialFocusGoal.top - tutorialFocusFrom.top) * appear,
+                    tutorialFocusFrom.right + (tutorialFocusGoal.right - tutorialFocusFrom.right) * appear,
+                    tutorialFocusFrom.bottom + (tutorialFocusGoal.bottom - tutorialFocusFrom.bottom) * appear);
+            float pulse = .5f + .5f * (float) Math.sin((now - tutorialStepAt) * 2 * Math.PI / 1400);
+            float grow = 1.5f + 3f * pulse + 1.5f * pressGlow;
+            tutorialHole.set(tutorialFocus);
+            tutorialHole.inset(-grow, -grow);
+            int layer = canvas.saveLayer(0, 0, WIDTH, height, null);
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color(palette.resultShade, .82f));
+            canvas.drawRect(0, 0, WIDTH, height, paint);
+            paint.setXfermode(tutorialClear);
+            canvas.drawRoundRect(tutorialHole, tutorialRadius + grow, tutorialRadius + grow, paint);
+            paint.setXfermode(null);
+            canvas.restoreToCount(layer);
+            boolean holding = pressing && TUTORIAL_KIND[tutorialStep] == GUIDE_HOLD && pressed >= 0;
+            float hold = holding ? clamp((now - pressedAt) / (float) FLAG_HOLD_MILLIS, 0, 1) : 0;
+            float tint = Math.max(.14f * pressGlow, .24f * hold);
+            if (tint > 0) {
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(color(palette.accent, tint));
+                canvas.drawRoundRect(tutorialHole, tutorialRadius + grow, tutorialRadius + grow, paint);
+            }
+            float glow = clamp(.55f + .45f * pulse + .45f * pressGlow, 0, 1);
+            outline(canvas, tutorialHole.left, tutorialHole.top, tutorialHole.right, tutorialHole.bottom,
+                    tutorialRadius + grow, color(palette.accent, .22f * glow), 8 + 3 * pressGlow);
+            outline(canvas, tutorialHole.left, tutorialHole.top, tutorialHole.right, tutorialHole.bottom,
+                    tutorialRadius + grow, color(palette.accent, .65f * glow), 3 + 1.5f * pressGlow);
+            outline(canvas, tutorialHole.left, tutorialHole.top, tutorialHole.right, tutorialHole.bottom,
+                    tutorialRadius + grow, color(palette.accent, .9f), 1.5f);
+        } else {
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(color(palette.resultShade, .82f));
+            canvas.drawRect(0, 0, WIDTH, height, paint);
+        }
+        long flashAge = now - tutorialFeedbackAt;
+        if (tutorialFeedbackAt > 0 && flashAge >= 0 && flashAge < 520 && !tutorialFeedbackBounds.isEmpty()) {
+            float f = clamp(flashAge / 520f, 0f, 1f);
+            float grow = 4f + 26f * ease(f);
+            float alpha = 1 - f;
+            outline(canvas, tutorialFeedbackBounds.left - grow, tutorialFeedbackBounds.top - grow,
+                    tutorialFeedbackBounds.right + grow, tutorialFeedbackBounds.bottom + grow,
+                    14 + grow, color(palette.accent, alpha * .5f), 7f * (1 - f) + 1f);
+            outline(canvas, tutorialFeedbackBounds.left - grow * .45f, tutorialFeedbackBounds.top - grow * .45f,
+                    tutorialFeedbackBounds.right + grow * .45f, tutorialFeedbackBounds.bottom + grow * .45f,
+                    14 + grow * .45f, color(palette.accent, alpha * .7f), 2f);
+        }
+        round(canvas, tutorialPanel.left, tutorialPanel.top, tutorialPanel.right, tutorialPanel.bottom, 18,
+                palette.surface);
+        outline(canvas, tutorialPanel.left, tutorialPanel.top, tutorialPanel.right, tutorialPanel.bottom, 18,
+                color(palette.accent, .45f), 1);
+        if (tutorialFocusActive) {
+            path.reset();
+            if (tutorialTipAbove) {
+                float edge = tutorialPanel.bottom - 1;
+                path.moveTo(tutorialPointerX - 9, edge);
+                path.lineTo(tutorialPointerX + 9, edge);
+                path.lineTo(tutorialPointerX, edge + 10);
+            } else {
+                float edge = tutorialPanel.top + 1;
+                path.moveTo(tutorialPointerX - 9, edge);
+                path.lineTo(tutorialPointerX + 9, edge);
+                path.lineTo(tutorialPointerX, edge - 10);
+            }
+            path.close();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(palette.surface);
+            canvas.drawPath(path, paint);
+        }
+        float innerLeft = tutorialPanel.left + 14;
+        text(canvas, "新手教程  " + (tutorialStep + 1) + "/" + TUTORIAL_PROMPTS.length,
+                innerLeft, tutorialPanel.top + 24, 12, palette.accent, true, false);
+        float lineHeight = 21;
+        float bodyTop = tutorialPanel.top + 34;
+        for (int i = 0; i < tutorialLines.length; i++)
+            text(canvas, tutorialLines[i], innerLeft, bodyTop + 15 + i * lineHeight, 15, palette.text,
+                    false, false);
+        if (!tutorialNextBounds.isEmpty()) {
+            round(canvas, tutorialNextBounds.left, tutorialNextBounds.top, tutorialNextBounds.right,
+                    tutorialNextBounds.bottom, 14,
+                    tutorialDown == TOUCH_NEXT ? palette.primaryPressed : palette.primaryFill);
+            text(canvas, TUTORIAL_KIND[tutorialStep] == GUIDE_FINISH ? "知道了" : "下一步",
+                    (tutorialNextBounds.left + tutorialNextBounds.right) / 2,
+                    (tutorialNextBounds.top + tutorialNextBounds.bottom) / 2 + 6, 16,
+                    palette.primaryText, true, true);
+        }
+        round(canvas, tutorialExitBounds.left, tutorialExitBounds.top, tutorialExitBounds.right,
+                tutorialExitBounds.bottom, 10, palette.panel);
+        outline(canvas, tutorialExitBounds.left, tutorialExitBounds.top, tutorialExitBounds.right,
+                tutorialExitBounds.bottom, 10, palette.border, 1);
+        text(canvas, "退出教程", (tutorialExitBounds.left + tutorialExitBounds.right) / 2,
+                (tutorialExitBounds.top + tutorialExitBounds.bottom) / 2 + 4, 11, palette.muted, true, true);
+    }
+
+    private void drawHelpTip(Canvas canvas) {
+        float l = 170, t = 74, r = 362, b = 108;
+        path.reset();
+        path.moveTo(257, t);
+        path.lineTo(273, t);
+        path.lineTo(265, t - 11);
+        path.close();
+        paint.setStyle(Paint.Style.FILL);
+        paint.setColor(palette.surface);
+        canvas.drawPath(path, paint);
+        round(canvas, l, t, r, b, 12, palette.surface);
+        outline(canvas, l, t, r, b, 12, color(palette.accent, .7f), 1);
+        text(canvas, "忘了怎么操作？点这里回来看", (l + r) / 2, t + 22, 12, palette.accent, true, true);
     }
 
     private final class HomeAccessibility extends AccessibilityNodeProvider {
