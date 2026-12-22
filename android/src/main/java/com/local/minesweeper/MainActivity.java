@@ -16,9 +16,11 @@ public final class MainActivity extends Activity {
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         audio = new GameAudio(this);
         WoodlandBackdrop woodland = new WoodlandBackdrop(this);
-        game = new GameView(this, audio, woodland);
+        CandyBackdrop candy = new CandyBackdrop(this);
+        game = new GameView(this, audio, woodland, candy);
         FrameLayout content = new FrameLayout(this);
         content.addView(woodland, MATCH_PARENT, MATCH_PARENT);
+        content.addView(candy, MATCH_PARENT, MATCH_PARENT);
         content.addView(game, MATCH_PARENT, MATCH_PARENT);
         setContentView(content);
     }

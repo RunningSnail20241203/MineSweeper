@@ -75,6 +75,8 @@ final class GameAudio {
                 R.raw.sfx_reveal, R.raw.sfx_flag, R.raw.sfx_mine);
         loadTheme(GamePalette.PINE, R.raw.pine_music, R.raw.pine_button, R.raw.pine_cell_tap,
                 R.raw.pine_reveal, R.raw.pine_flag, R.raw.pine_mine);
+        loadTheme(GamePalette.CANDY, R.raw.candy_music, R.raw.candy_button, R.raw.candy_cell_tap,
+                R.raw.candy_reveal, R.raw.candy_flag, R.raw.candy_mine);
     }
 
     private void loadTheme(GamePalette theme, int track, int button, int cellTap, int reveal, int flag, int mine) {
